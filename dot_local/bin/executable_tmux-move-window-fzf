@@ -41,6 +41,10 @@ placeholder=
 if ! tmux has-session -t "=$sel" 2>/dev/null; then
   placeholder=$(tmux new-session -d -s "$sel" -P -F '#{window_id}')
 fi
+# War es das letzte Fenster der Quell-Session, wird sie aufgeloest; mit dem
+# Default detach-on-destroy=on wuerde tmux den Client dabei abhaengen (das
+# Popup bekommt SIGHUP, Exit 129) und switch-client liefe ins Leere.
+tmux set-option -t "$cur" detach-on-destroy off
 tmux move-window -s "$src" -t "$sel:"
 if [ -n "$placeholder" ]; then
   tmux kill-window -t "$placeholder"
