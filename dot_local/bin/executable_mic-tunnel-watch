@@ -35,7 +35,9 @@ tunnel_lebt() {
 
 # Marker-Prozess auf dem x220: Der Tunnel laeuft NICHT als "ssh -N", sondern mit
 # einem Fernbefehl, der sich mit argv[0] "mic-tunnel-halter" meldet (exec -a, bash
-# beim x220-Login). Nur so ist die zugehoerige sshd-Session dort eindeutig zu
+# beim x220-Login). Der Halter endet von selbst, sobald seine sshd-Session weg ist
+# (Schleife auf $PPID); ohne diese Schleife bliebe er nach sauberem Schliessen als
+# Waise stehen. Nur so ist die zugehoerige sshd-Session dort eindeutig zu
 # erkennen: sshd setzt die fd-Tabelle auf nicht lesbar, ein "-N"-Tunnel ist von
 # anderen Weiterleitungs-Sessions nicht zu unterscheiden. Bricht der x230 ohne
 # FIN weg (Neustart, Standby, WLAN), haengt die Server-Seite halb offen und haelt den
@@ -57,7 +59,7 @@ tunnel_auf() {
     ssh -n -T -o BatchMode=yes -o ConnectTimeout=5 -o ExitOnForwardFailure=yes \
         -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
         -o ControlMaster=no -o ControlPath=none \
-        -R "$RSOCK:$LSOCK" "$REMOTE" "exec -a $HALTER sleep 2147483647" &
+        -R "$RSOCK:$LSOCK" "$REMOTE" "exec -a $HALTER bash -c 'while kill -0 \$PPID 2>/dev/null; do sleep 5; done'" &
     local pid=$!
     sleep 1.5
     if kill -0 "$pid" 2>/dev/null; then
