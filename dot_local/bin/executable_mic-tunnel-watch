@@ -33,14 +33,31 @@ tunnel_lebt() {
     [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null
 }
 
+# Marker-Prozess auf dem x220: Der Tunnel laeuft NICHT als "ssh -N", sondern mit
+# einem Fernbefehl, der sich mit argv[0] "mic-tunnel-halter" meldet (exec -a, bash
+# beim x220-Login). Nur so ist die zugehoerige sshd-Session dort eindeutig zu
+# erkennen: sshd setzt die fd-Tabelle auf nicht lesbar, ein "-N"-Tunnel ist von
+# anderen Weiterleitungs-Sessions nicht zu unterscheiden. Bricht der x230 ohne
+# FIN weg (Neustart, Standby, WLAN), haengt die Server-Seite halb offen und haelt den
+# Socket (Vorfall 08.10./20.10.2026); die Aufraeumung beendet vor jedem Neuaufbau
+# jeden Halter samt seiner sshd-Session. Gefahrlos, weil nur dieses Skript Halter
+# erzeugt und tunnel_auf nur laeuft, solange hier kein eigener Tunnel lebt.
+# Anker ^ + [m]-Klammer: die eigene Kommandozeile der Aufraeumung matcht nicht.
+HALTER=mic-tunnel-halter
+AUFRAEUMEN='for p in $(pgrep -f "^[m]ic-tunnel-halter "); do
+    pp=$(ps -o ppid= -p $p | tr -d " ")
+    case "$(ps -o args= -p ${pp:-0})" in sshd*) kill $pp ;; esac
+    kill $p
+done; rm -f '"$RSOCK"
+
 tunnel_auf() {
-    # Alter Socket vom x220 wegraeumen (nach Abbruch bleibt er stehen).
+    # Alten Halter/Socket vom x220 wegraeumen (nach Abbruch bleibt beides stehen).
     ssh -o BatchMode=yes -o ConnectTimeout=5 -o ControlPath=none "$REMOTE" \
-        "rm -f $RSOCK" 2>/dev/null || return 1
-    ssh -N -o BatchMode=yes -o ConnectTimeout=5 -o ExitOnForwardFailure=yes \
+        "$AUFRAEUMEN" 2>/dev/null || return 1
+    ssh -n -T -o BatchMode=yes -o ConnectTimeout=5 -o ExitOnForwardFailure=yes \
         -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
         -o ControlMaster=no -o ControlPath=none \
-        -R "$RSOCK:$LSOCK" "$REMOTE" &
+        -R "$RSOCK:$LSOCK" "$REMOTE" "exec -a $HALTER sleep 2147483647" &
     local pid=$!
     sleep 1.5
     if kill -0 "$pid" 2>/dev/null; then
