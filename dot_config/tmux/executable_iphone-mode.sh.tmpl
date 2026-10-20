@@ -211,7 +211,13 @@ _flags_marker="#{s/Z//:window_flags}"
 # Zeichen -- die Box-Breiten oben (_tab_w/_name_trunc) sind schon knapp
 # bemessen (s. Fund 19.08./12.09.2026), ein Zeichen mehr wuerde sie wieder
 # aufreissen.
-_claude_prefix="#({{ .chezmoi.homeDir }}/.config/tmux/claude-pane-status-color.sh #{window_id})"
+# Umbau 20.10.2026: kein #()-Skript pro Fenster mehr (57 Prozessstarts alle
+# 2 s bei status-interval 2). Der Zustand kommt aus der Fensteroption
+# @claude_win_state, die claude-pane-status-hook bei jedem Claude-Ereignis
+# setzt (Aggregat ueber alle Panes, busy vor waiting). Frueherer Stand:
+# #(~/.config/tmux/claude-pane-status-color.sh #{window_id}) -- Skript liegt
+# noch daneben, ist aber nicht mehr eingebunden. Kommas im Style mit "#,".
+_claude_prefix='#{?#{==:#{@claude_win_state},busy},#[bg=colour175#,fg=black],#{?#{==:#{@claude_win_state},waiting},#[bg=colour108#,fg=black],}}'
 
 tmux set -g window-status-format "${_pip_prefix}${_claude_prefix}┌ #{p${_marker_w}:${_pip_marker}${_zoom_marker}}#{p${_num_area_w}:#{p-${_num_center_m}:#{window_index}}${_shared_marker}}#{p-${_flags_w}:${_flags_marker}} ┐#[default]"
 tmux set -g window-status-current-format "┌ #{p${_marker_w}:${_pip_marker}${_zoom_marker}}#{p${_num_area_w}:#{p-${_num_center_m}:#{window_index}}${_shared_marker}}#{p-${_flags_w}:${_flags_marker}} ┐"

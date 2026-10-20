@@ -20,7 +20,7 @@
 # nur die Status-Datei bleibt dann eben stehen wie sie war.
 [ -n "$CLAUDE_TMUX_PANE" ] || exit 0
 
-STATE_DIR="$HOME/.cache/claude-tmux-status"
+STATE_DIR="${CLAUDE_STATE_DIR:-$HOME/.cache/claude-tmux-status}"
 mkdir -p "$STATE_DIR"
 STATE_FILE="$STATE_DIR/${CLAUDE_TMUX_PANE#%}"
 
@@ -30,11 +30,11 @@ case "$event" in
 	UserPromptSubmit|PreToolUse)
 		# Neue Eingabe verarbeiten bzw. ein Tool ausfuehren (auch nach einer
 		# Permission-Freigabe, s.u.) = Claude arbeitet gerade.
-		echo busy > "$STATE_FILE"
+		state=busy
 		;;
 	Stop)
 		# Antwort fertig, Claude wartet auf die naechste Eingabe.
-		echo waiting > "$STATE_FILE"
+		state=waiting
 		;;
 	Notification)
 		# Permission-Prompt, Idle-Hinweis, etc. -- in allen Faellen wartet
@@ -42,13 +42,45 @@ case "$event" in
 		# nicht noetig (kein Feld dafuer im JSON, nur ueber matcher in
 		# settings.json waehlbar -- hier bewusst ein einziger Hook fuer
 		# alle Notification-Subtypen).
-		echo waiting > "$STATE_FILE"
+		state=waiting
 		;;
 	SessionStart)
-		echo waiting > "$STATE_FILE"
+		state=waiting
 		;;
 	SessionEnd)
-		rm -f "$STATE_FILE"
+		state=none
+		;;
+	*)
+		exit 0
 		;;
 esac
+
+if [ "$state" = none ]; then rm -f "$STATE_FILE"; else echo "$state" > "$STATE_FILE"; fi
+
+# Zustand zusaetzlich als tmux-Option setzen (Umbau 20.10.2026): die
+# Statusleiste liest #{@claude_win_state} direkt, statt pro Fenster und
+# Redraw (status-interval 2) ein #()-Skript zu starten (57 Fenster -> ~57
+# Prozessstarts alle 2 s, ~10-15 % eines Kerns). Die Statusdatei oben bleibt
+# als Fallback/Debug-Spur bestehen.
+#   @claude_state     = pro Pane (busy|waiting, leer = kein Claude)
+#   @claude_win_state = pro Fenster, Aggregat ueber alle Panes (busy vor waiting)
+# Socket: Claude filtert TMUX* aus der Hook-Umgebung -> ohne -S gilt der
+# Standard-Socket (/tmp/tmux-<uid>/default), das passt hier; abweichend ueber
+# CLAUDE_TMUX_SOCKET. Fehler hier sind folgenlos (|| true).
+_t() { tmux ${CLAUDE_TMUX_SOCKET:+-S "$CLAUDE_TMUX_SOCKET"} "$@"; }
+if [ "$state" = none ]; then
+	_t set-option -p -u -t "$CLAUDE_TMUX_PANE" @claude_state 2>/dev/null
+else
+	_t set-option -p -t "$CLAUDE_TMUX_PANE" @claude_state "$state" 2>/dev/null
+fi
+win=none
+while IFS= read -r s; do
+	[ "$s" = busy ] && { win=busy; break; }
+	[ "$s" = waiting ] && win=waiting
+done < <(_t list-panes -t "$CLAUDE_TMUX_PANE" -F '#{@claude_state}' 2>/dev/null)
+if [ "$win" = none ]; then
+	_t set-option -w -u -t "$CLAUDE_TMUX_PANE" @claude_win_state 2>/dev/null
+else
+	_t set-option -w -t "$CLAUDE_TMUX_PANE" @claude_win_state "$win" 2>/dev/null
+fi
 exit 0
