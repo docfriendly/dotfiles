@@ -833,6 +833,10 @@ Ohne `xfce4-panel` (Server) entfällt der Toast, das Log bleibt. Der Toast steht
 wo `xfce4-notifyd` alle Toasts zeigt (aktuell oben rechts); eine eigene Position
 pro Meldung gibt es nicht.
 
+Chronologie mit allen Fallgruben, Messwerten und offenen Punkten:
+`SECOND_BRAIN/ssh-login-warnung-pam-exec-toast/BERICHT_ssh-login-warnung-pam-exec-toast.md`
+im Vault.
+
 ## Maschinenspezifische Werte
 
 `.chezmoi.toml.tmpl` fragt bei `chezmoi init` interaktiv nach Git-`name`
