@@ -13,6 +13,15 @@
 # nur, solange das Mikro entmutet ist.
 # Autostart: ~/.config/autostart/mic-tunnel-watch.desktop.
 # Beim Start wird das Mikro einmal stummgeschaltet (sicherer Grundzustand).
+#
+# Zwei Mute-Ebenen (seit 29.10.2026, Rauschfilter mic_ns): Das virtuelle Mikro
+# mic_ns (Standardquelle, Software-Mute) und die rohe ALSA-Quelle (Mute =
+# ALSA-Schalter "Capture Switch", an dem die Mute-LED haengt). Die Mikrotaste
+# bedient mic_ns; ohne Abgleich blieb Hardware und LED unberuehrt. sync_mute()
+# gleicht beide ab: wer sich zuletzt geaendert hat, fuehrt (mic_ns bei
+# Gleichstand). Der Tunnel ist nur offen, wenn BEIDE Ebenen entmutet sind.
+# Gibt es mic_ns nicht (Filter-Config entfernt), gilt wie frueher die
+# Standardquelle.
 
 REMOTE=x220
 RSOCK=/run/user/1000/x230-pulse          # Pfad auf dem x220
@@ -20,6 +29,9 @@ LSOCK="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/pulse/native"
 PIDFILE="${XDG_RUNTIME_DIR:-/tmp}/mic-tunnel.pid"
 LOCK="${XDG_RUNTIME_DIR:-/tmp}/mic-tunnel-watch.lock"
 LAST=""                                  # letzter gemeldeter Zustand
+NS=mic_ns                                # virtuelles, gefiltertes Mikro
+RAW=alsa_input.pci-0000_00_1b.0.analog-stereo   # rohe ALSA-Quelle (x230)
+LAST_NS=""; LAST_RAW=""                  # zuletzt gesehene Mute-Zustaende
 
 exec 9>"$LOCK"
 flock -n 9 || exit 0                     # nur eine Instanz
@@ -76,10 +88,41 @@ tunnel_zu() {
     rm -f "$PIDFILE"
 }
 
+mute_von() {                             # mute_von <Quelle> -> yes|no (leer = nicht erreichbar)
+    pactl get-source-mute "$1" 2>/dev/null | awk '{print $2}'
+}
+
+mute_setzen() {                          # mute_setzen <Quelle> <yes|no>
+    local v=0; [ "$2" = yes ] && v=1
+    pactl set-source-mute "$1" "$v" 2>/dev/null
+}
+
+# mic_ns und rohe Quelle (= ALSA-Schalter + LED) auf denselben Stand bringen.
+sync_mute() {
+    local ns raw
+    ns=$(mute_von "$NS"); raw=$(mute_von "$RAW")
+    [ -n "$ns" ] && [ -n "$raw" ] || return 0      # kein Filter: nichts abzugleichen
+    if [ "$ns" != "$raw" ]; then
+        if [ "$ns" != "$LAST_NS" ]; then            # mic_ns bedient (Taste/Panel): Hardware + LED nachziehen
+            mute_setzen "$RAW" "$ns"
+        elif [ "$raw" != "$LAST_RAW" ]; then        # Hardware bedient (amixer/genmon): mic_ns nachziehen
+            mute_setzen "$NS" "$raw"
+        else
+            mute_setzen "$RAW" "$ns"
+        fi
+        ns=$(mute_von "$NS"); raw=$(mute_von "$RAW")
+    fi
+    LAST_NS=$ns; LAST_RAW=$raw
+}
+
 abgleich() {
-    local stumm
-    stumm=$(pactl get-source-mute @DEFAULT_SOURCE@ 2>/dev/null | awk '{print $2}')
+    local stumm raw
+    sync_mute
+    stumm=$(mute_von "$NS")
+    [ -n "$stumm" ] || stumm=$(mute_von @DEFAULT_SOURCE@)
     [ -n "$stumm" ] || return
+    raw=$(mute_von "$RAW")
+    [ "$raw" = yes ] && stumm=yes                   # Hardware stumm schlaegt alles
     if [ "$stumm" = no ]; then
         if ! tunnel_lebt; then
             if tunnel_auf; then
@@ -101,14 +144,34 @@ abgleich() {
     fi
 }
 
+# Pegel (Boost/Capture/mic_ns) nach jedem (Neu)Start von PipeWire neu setzen: WirePlumber
+# stellt sonst nur den Gesamtgain wieder her (Boost 0 / Capture 90 %). Sollwerte in mic-pegel.
+# Wartet, bis mic_ns da ist; der Schalter bleibt unveraendert. Danach Mute-Zustaende neu
+# einlesen, damit das kurze Schreiben nicht als Bedienung gewertet wird.
+pegel_setzen() {
+    local i
+    [ -x "$HOME/.local/bin/mic-pegel" ] || return 0
+    for i in 1 2 3 4 5 6 7 8; do
+        [ -n "$(mute_von "$NS")" ] && break
+        sleep 1
+    done
+    [ -n "$(mute_von "$NS")" ] || return 0
+    sleep 2                              # WirePlumber hat dann seine Pegel wiederhergestellt
+    "$HOME/.local/bin/mic-pegel" >/dev/null 2>&1 9>&-
+    LAST_NS=$(mute_von "$NS"); LAST_RAW=$(mute_von "$RAW")
+}
+
 trap 'tunnel_zu; [ -n "$PS_PID" ] && kill "$PS_PID" 2>/dev/null; exit 0' INT TERM EXIT
 
+# sicherer Grundzustand: beide Ebenen stumm (LED an)
 pactl set-source-mute @DEFAULT_SOURCE@ 1 2>/dev/null
+pactl set-source-mute "$RAW" 1 2>/dev/null
 
 while true; do
     # 9>&- : coproc darf den Lock-FD nicht erben, sonst haelt ein verwaister
     # pactl den Lock und blockiert einen Neustart des Skripts.
     coproc PS { exec pactl subscribe 2>/dev/null 9>&-; }
+    pegel_setzen
     abgleich
     while true; do
         if read -r -t 10 -u "${PS[0]}" zeile; then

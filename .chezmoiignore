@@ -34,6 +34,9 @@ ulauncher-calc-patch
 {{- if ne .chezmoi.hostname "x230" }}
 .config/autostart/mic-tunnel-watch.desktop
 .local/bin/mic-tunnel-watch
+# Rauschfilter-Mikro mic_ns (ALSA-Geraetename x230 fest verdrahtet) + Pegel-Symlink in den Vault
+.config/pipewire
+.local/bin/mic-pegel
 {{- end }}
 
 # kvm-rolle-Autostart (Rollentausch-Verbund): definierter Startzustand auf x220
