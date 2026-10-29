@@ -1,0 +1,34 @@
+#!/bin/bash
+set -eufo pipefail
+
+{{ if ne .chezmoi.os "darwin" -}}
+# ══════════════════════════════════════════════════════════════════
+# SSH-LOGIN-WARNUNG: SKRIPT + PAM-ZEILE
+# Kopie (kein Symlink) nach /usr/local/bin, weil pam_exec das Skript als
+# root startet - analog zu atql. PAM-Zeile "session optional", damit ein
+# Fehler im Skript nie einen Login blockiert.
+# ssh-login-notify hash: {{ include "dot_local/bin/executable_ssh-login-notify" | sha256sum }}
+# ══════════════════════════════════════════════════════════════════
+
+PAM_FILE="/etc/pam.d/sshd"
+# Bewusst ohne "seteuid": das ließe pam_exec das Skript als der anmeldende
+# Benutzer statt als root ausführen, dann scheitert runuser (Toast fehlt).
+PAM_LINE="session optional pam_exec.so /usr/local/bin/ssh-login-notify"
+
+if [ ! -f "$PAM_FILE" ]; then
+  echo "==> $PAM_FILE fehlt (kein openssh-server?), überspringe ssh-login-notify."
+  exit 0
+fi
+
+sudo install -m 755 -o root -g root "$HOME/.local/bin/ssh-login-notify" /usr/local/bin/ssh-login-notify
+
+if grep -qF "pam_exec.so seteuid /usr/local/bin/ssh-login-notify" "$PAM_FILE"; then
+  echo "==> Entferne seteuid aus der ssh-login-notify-Zeile in $PAM_FILE..."
+  sudo sed -i 's|pam_exec.so seteuid /usr/local/bin/ssh-login-notify|pam_exec.so /usr/local/bin/ssh-login-notify|' "$PAM_FILE"
+elif grep -qF "$PAM_LINE" "$PAM_FILE"; then
+  echo "==> PAM-Zeile für ssh-login-notify bereits in $PAM_FILE."
+else
+  echo "==> Ergänze ssh-login-notify in $PAM_FILE..."
+  printf '\n# chezmoi: Warnmeldung bei SSH-Login\n%s\n' "$PAM_LINE" | sudo tee -a "$PAM_FILE" >/dev/null
+fi
+{{ end -}}

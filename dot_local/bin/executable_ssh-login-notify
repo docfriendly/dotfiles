@@ -1,0 +1,67 @@
+#!/bin/bash
+# ══════════════════════════════════════════════════════════════════
+# ssh-login-notify: Warnmeldung bei erfolgreichem SSH-Login
+# Wird von sshd über PAM aufgerufen (session optional pam_exec.so, siehe
+# run_onchange_after_58-install-ssh-login-notify.sh.tmpl) und läuft als
+# root aus /usr/local/bin. Standard: Toast (notify-send) an jede laufende
+# Desktop-Sitzung + syslog. ntfy ist nur aktiv, wenn
+# /etc/ssh-login-notify.conf (root-eigen) NTFY_URL setzt, z.B.
+#   NTFY_URL=https://ntfy.sh/mein-topic
+# Läuft auch bei Pubkey-Logins (PAM-Phase "session"), nicht bei
+# UsePAM no. Muss immer schnell und mit Exit 0 enden, sonst hängt/stört
+# es den Login.
+# ══════════════════════════════════════════════════════════════════
+
+[ "${PAM_TYPE:-}" = "open_session" ] || exit 0
+
+# pam_exec erbt die Umgebung von sshd -- PATH kann dort minimal sein
+# (runuser liegt in /sbin bzw. /usr/sbin).
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# PAM_USER/PAM_RHOST kommen vom Client -> auf harmlose Zeichen beschränken
+# (notify-send interpretiert Markup).
+clean() { printf '%s' "$1" | tr -cd 'A-Za-z0-9._:@%-' | cut -c1-64; }
+user=$(clean "${PAM_USER:-?}")
+rhost=$(clean "${PAM_RHOST:-lokal}")
+# Aktive SSH-Verbindungen (inkl. dieser): zählt anders als "who" auch Tunnel,
+# scp und Logins ohne Terminal.
+n=$(ss -H -tn state established '( sport = :ssh )' 2>/dev/null | wc -l)
+msg="SSH-Login: $user von $rhost auf $(hostname)
+(aktive Verbindungen: $n)"
+
+# Im Log einzeilig, Toast/ntfy behalten den Zeilenumbruch.
+logger -t ssh-login-notify "${msg//$'\n'/ }"
+
+# Toast an jede laufende Desktop-Sitzung. Die Bus-Adresse steht nicht fest
+# unter /run/user/UID/bus (fehlt ohne systemd-logind, z.B. sysvinit mit
+# dbus-launch), sondern wird aus der Umgebung des Panels gelesen -- das
+# funktioniert unter beiden Init-Systemen. Im Hintergrund + timeout, damit
+# ein hängender Notification-Daemon den Login nicht aufhält.
+panels=$(pgrep -x xfce4-panel)
+[ -n "$panels" ] || logger -t ssh-login-notify "kein xfce4-panel gefunden, kein Toast"
+for pid in $panels; do
+    name=$(stat -c '%U' "/proc/$pid")
+    addr=$(tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | sed -n 's/^DBUS_SESSION_BUS_ADDRESS=//p')
+    [ -n "$name" ] && [ -n "$addr" ] || { logger -t ssh-login-notify "pid $pid: keine Bus-Adresse"; continue; }
+    # Fehler von runuser/notify-send ins syslog statt /dev/null, damit ein
+    # stiller Ausfall (wie fehlender PATH) sichtbar wird.
+    (
+        timeout 5 runuser -u "$name" -- env "DBUS_SESSION_BUS_ADDRESS=$addr" \
+            notify-send -u critical -i dialog-warning "SSH-Login" "$msg" 2>&1 \
+            | logger -t ssh-login-notify
+    ) >/dev/null 2>&1 &
+done
+
+# ntfy nur auf ausdrücklichen Wunsch (Config-Datei, root-eigen, nicht für andere schreibbar).
+conf=/etc/ssh-login-notify.conf
+if [ -r "$conf" ] && [ "$(stat -c '%u' "$conf")" = 0 ] && [ -z "$(find "$conf" -perm /022)" ]; then
+    NTFY_URL=
+    # shellcheck disable=SC1090
+    . "$conf"
+    if [ -n "$NTFY_URL" ]; then
+        timeout 5 curl -fsS -m 4 -H "Title: SSH-Login" -H "Priority: high" -H "Tags: warning" \
+            -d "$msg" "$NTFY_URL" >/dev/null 2>&1 &
+    fi
+fi
+
+exit 0
