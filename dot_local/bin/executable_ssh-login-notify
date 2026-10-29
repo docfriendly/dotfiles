@@ -7,8 +7,6 @@
 # Desktop-Sitzung + syslog. ntfy ist nur aktiv, wenn
 # /etc/ssh-login-notify.conf (root-eigen) NTFY_URL setzt, z.B.
 #   NTFY_URL=https://ntfy.sh/mein-topic
-# QUIET_RHOSTS="10.8.0.3" macht Routine-Kommandos (kurz/cat) aus eigenen
-# Quellen leise (nur Syslog), alles andere von dort bleibt laut.
 # Läuft auch bei Pubkey-Logins (PAM-Phase "session"), nicht bei
 # UsePAM no. Muss immer schnell und mit Exit 0 enden, sonst hängt/stört
 # es den Login -- alles Langsame läuft deshalb im Hintergrund.
@@ -84,14 +82,8 @@ script_pid=$$
     detail=$(session_detail)
 
     # Config (root-eigen, nicht für andere schreibbar, sonst ignoriert):
-    #   NTFY_URL=...        ntfy aktivieren (Standard: aus)
-    #   QUIET_RHOSTS="a b"  Quellen, deren Routine-Kommandos (kurzes Kommando
-    #                       oder "cat", z.B. kitty-remote-paste.sh) keinen
-    #                       Toast/ntfy auslösen, nur Syslog. Login-Shell,
-    #                       Tunnel, sftp und alle anderen Kommandos von dort
-    #                       melden sich weiterhin laut.
+    #   NTFY_URL=...  ntfy aktivieren (Standard: aus)
     NTFY_URL=
-    QUIET_RHOSTS=
     conf=/etc/ssh-login-notify.conf
     if [ -r "$conf" ] && [ "$(stat -c '%u' "$conf")" = 0 ] && [ -z "$(find "$conf" -perm /022)" ]; then
         # shellcheck disable=SC1090
@@ -103,19 +95,6 @@ $detail"
 
     # Im Log einzeilig, Toast/ntfy behalten die Zeilenumbrüche.
     logger -t ssh-login-notify "SSH-Sitzung $user von $rhost: $detail (aktive Verbindungen: $n)"
-
-    case "$detail" in
-        "kurzes Kommando"*|"Kommando: cat") routine=1 ;;
-        *) routine= ;;
-    esac
-    if [ -n "$routine" ]; then
-        for q in $QUIET_RHOSTS; do
-            if [ "$q" = "$rhost" ]; then
-                logger -t ssh-login-notify "leise: $rhost steht in QUIET_RHOSTS, kein Toast"
-                exit 0
-            fi
-        done
-    fi
 
     # Toast an jede laufende Desktop-Sitzung. Die Bus-Adresse steht nicht fest
     # unter /run/user/UID/bus (fehlt ohne systemd-logind, z.B. sysvinit mit

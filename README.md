@@ -825,16 +825,6 @@ sich sofort; alles Langsame (Sitzungsart erkennen, Toast, ntfy) läuft im Hinter
 **ntfy** (aus, bis eingeschaltet): `NTFY_URL=https://ntfy.sh/<topic>` in
 `/etc/ssh-login-notify.conf` (root-eigen, nicht für andere schreibbar, sonst ignoriert).
 
-**Eigene Routine-Logins leise stellen** (z. B. `kitty-remote-paste.sh` vom x230 auf
-den x220, ein `ssh x220 "cat > /tmp/paste-….png"` pro Strg+V): `QUIET_RHOSTS="10.8.0.3"`
-in `/etc/ssh-login-notify.conf` (leerzeichengetrennt, exakter Vergleich mit der
-Quell-IP). Leise ist nur, was **aus einer solchen Quelle kommt UND** als
-`kurzes Kommando` oder `Kommando: cat` erkannt wird; dann nur Syslog
-(`leise: … steht in QUIET_RHOSTS`), kein Toast, kein ntfy. Login-Shell, Tunnel, sftp und
-jedes andere Kommando von derselben Quelle bleiben laut. Grenze: `cat` und kurze
-Kommandos sind für ein gestohlenes Schlüsselpaar des x230 ein mögliches Versteck
-(z. B. `nohup … &`), weil die Heuristik sie nicht unterscheidet.
-
 **Grenzen:** Die Sitzungsart ist eine Heuristik aus dem Prozessbaum (2 s Wartezeit):
 sehr kurze Kommandos bleiben unbenannt, auch wenn sie z. B. einen Hintergrundprozess
 starten. Der Toast sagt zuverlässig, *dass* jemand drin war, nicht zwingend *was*.
