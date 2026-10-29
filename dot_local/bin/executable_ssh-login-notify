@@ -7,6 +7,8 @@
 # Desktop-Sitzung + syslog. ntfy ist nur aktiv, wenn
 # /etc/ssh-login-notify.conf (root-eigen) NTFY_URL setzt, z.B.
 #   NTFY_URL=https://ntfy.sh/mein-topic
+# QUIET_RHOSTS="10.8.0.3" macht Routine-Kommandos (kurz/cat) aus eigenen
+# Quellen leise (nur Syslog), alles andere von dort bleibt laut.
 # Läuft auch bei Pubkey-Logins (PAM-Phase "session"), nicht bei
 # UsePAM no. Muss immer schnell und mit Exit 0 enden, sonst hängt/stört
 # es den Login -- alles Langsame läuft deshalb im Hintergrund.
@@ -80,12 +82,40 @@ script_pid=$$
 (
     self=$BASHPID
     detail=$(session_detail)
+
+    # Config (root-eigen, nicht für andere schreibbar, sonst ignoriert):
+    #   NTFY_URL=...        ntfy aktivieren (Standard: aus)
+    #   QUIET_RHOSTS="a b"  Quellen, deren Routine-Kommandos (kurzes Kommando
+    #                       oder "cat", z.B. kitty-remote-paste.sh) keinen
+    #                       Toast/ntfy auslösen, nur Syslog. Login-Shell,
+    #                       Tunnel, sftp und alle anderen Kommandos von dort
+    #                       melden sich weiterhin laut.
+    NTFY_URL=
+    QUIET_RHOSTS=
+    conf=/etc/ssh-login-notify.conf
+    if [ -r "$conf" ] && [ "$(stat -c '%u' "$conf")" = 0 ] && [ -z "$(find "$conf" -perm /022)" ]; then
+        # shellcheck disable=SC1090
+        . "$conf"
+    fi
     title="SSH-Login (Verbindungen: $n)"
     msg="$user von $rhost auf $(hostname)
 $detail"
 
     # Im Log einzeilig, Toast/ntfy behalten die Zeilenumbrüche.
     logger -t ssh-login-notify "SSH-Sitzung $user von $rhost: $detail (aktive Verbindungen: $n)"
+
+    case "$detail" in
+        "kurzes Kommando"*|"Kommando: cat") routine=1 ;;
+        *) routine= ;;
+    esac
+    if [ -n "$routine" ]; then
+        for q in $QUIET_RHOSTS; do
+            if [ "$q" = "$rhost" ]; then
+                logger -t ssh-login-notify "leise: $rhost steht in QUIET_RHOSTS, kein Toast"
+                exit 0
+            fi
+        done
+    fi
 
     # Toast an jede laufende Desktop-Sitzung. Die Bus-Adresse steht nicht fest
     # unter /run/user/UID/bus (fehlt ohne systemd-logind, z.B. sysvinit mit
@@ -104,16 +134,10 @@ $detail"
             | logger -t ssh-login-notify
     done
 
-    # ntfy nur auf ausdrücklichen Wunsch (Config-Datei, root-eigen, nicht für andere schreibbar).
-    conf=/etc/ssh-login-notify.conf
-    if [ -r "$conf" ] && [ "$(stat -c '%u' "$conf")" = 0 ] && [ -z "$(find "$conf" -perm /022)" ]; then
-        NTFY_URL=
-        # shellcheck disable=SC1090
-        . "$conf"
-        if [ -n "$NTFY_URL" ]; then
-            timeout 5 curl -fsS -m 4 -H "Title: $title"-H "Priority: high" -H "Tags: warning" \
-                -d "$msg" "$NTFY_URL" >/dev/null 2>&1
-        fi
+    # ntfy nur auf ausdrücklichen Wunsch (NTFY_URL aus der Config oben).
+    if [ -n "$NTFY_URL" ]; then
+        timeout 5 curl -fsS -m 4 -H "Title: $title" -H "Priority: high" -H "Tags: warning" \
+            -d "$msg" "$NTFY_URL" >/dev/null 2>&1
     fi
 ) >/dev/null 2>&1 &
 
