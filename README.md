@@ -81,8 +81,8 @@ Das löst automatisch die komplette Kette aus:
    Preflight, `run_once_before_02`), danach kann man sich zurücklehnen.
    chezmoi bricht beim ersten Fehler ab – kurze, fehleranfällige
    Installer (Downloads, apt) laufen deshalb vor dem stundenlangen
-   Kompilieren. Reihenfolge der `after`-Skripte: 15, 35–44, 46, 51–53
-   (sudo/apt/Downloads), dann 70 (Brew-Bundle), 72 (asdf), 74 (tmux),
+   Kompilieren. Reihenfolge der `after`-Skripte: 15, 35–44, 46, 51–53,
+   56–58 (sudo/apt/Downloads), dann 70 (Brew-Bundle), 72 (asdf), 74 (tmux),
    75 (nvim). Das sudo-Ticket läuft nach 15 min ab; deshalb darf nach
    den sudo-Skripten kein weiteres sudo mehr kommen.
 5. `run_after_35-install-nomachine.sh.tmpl` – nur unter Linux (läuft bei
@@ -395,7 +395,9 @@ plain `run_after`) triggert nur neu, wenn sich der Skriptinhalt tatsächlich
 ändert (Hash-Kommentar im Script, siehe
 `run_onchange_after_46-install-atql-system.sh.tmpl`, analog zu
 `run_onchange_after_40-refresh-font-cache.sh.tmpl`). Einziger Nutzer für
-`/usr/local/bin`: `atql` (`dot_local/bin/executable_atql`) – `forensic-mode`
+`/usr/local/bin`: `atql` (`dot_local/bin/executable_atql`) und
+`ssh-login-notify` (aus anderem Grund: `pam_exec` startet es als root, siehe
+Abschnitt „SSH-Login-Warnung“) – `forensic-mode`
 braucht das nicht, da es nie selbst mit vorangestelltem `sudo` aufgerufen
 wird, sondern intern gezielt `sudo usermod`/`gpasswd` nutzt (liegen schon in
 `secure_path`).
@@ -775,6 +777,61 @@ dot_stignore.tmpl`): nur die genannten Teile des Vaults kommen auf den Host. Das
 keine Zugriffssperre (lokale Datei), nur Vorbeugung gegen Übertragung. Vollständig
 mit Ablauf, Test und Stolpersteinen: `SECOND_BRAIN/chezmoi-bootstrap/
 syncthing-neuer-host.md` im Vault.
+
+## SSH-Login-Warnung (`ssh-login-notify`)
+
+Bei jedem erfolgreichen SSH-Login erscheint auf dem Desktop ein Toast, im Titel
+steht die Zahl aktiver SSH-Verbindungen, im Text Benutzer, Quelle und Sitzungsart:
+
+```
+SSH-Login (Verbindungen: 2)
+harry von 10.8.0.3 auf harrys-x230
+Kommando: /usr/lib/openssh/sftp-server
+```
+
+Sitzungsart: `Login-Shell (<PAM_TTY>)` (bei `ssh host` steht dort `ssh`, mit
+Terminal `/dev/pts/N`), `Kommando: <cmdline>` (scp läuft bei OpenSSH 9
+über `sftp-server`), `kein Programm gestartet (Tunnel/Weiterleitung?)` bei `-N` und
+`kurzes Kommando (schon beendet)`. Zusätzlich schreibt das Skript Login, Sitzung und
+Logout (nur dort, ohne Toast) ins Syslog (`logger -t ssh-login-notify`).
+
+**Mechanismus:** Skript `dot_local/bin/executable_ssh-login-notify`, per
+`run_onchange_after_58-install-ssh-login-notify.sh.tmpl` als root:root-Kopie nach
+`/usr/local/bin` und eine PAM-Zeile am Ende von `/etc/pam.d/sshd`:
+
+```
+session optional pam_exec.so /usr/local/bin/ssh-login-notify
+```
+
+Gleich auf systemd und sysvinit, auch bei Pubkey-Logins (die PAM-Phase `session`
+läuft mit `UsePAM yes`, Debian-Standard, auch ohne Passwort-Auth; mit `UsePAM no`
+kommt nichts).
+`optional`, damit ein Fehler im Skript nie einen Login blockiert. Das Skript beendet
+sich sofort; alles Langsame (Sitzungsart erkennen, Toast, ntfy) läuft im Hintergrund.
+
+**Stolpersteine** (alle beim Test auf dem x230 aufgetreten, sysvinit):
+
+- **Kein `seteuid` an der PAM-Zeile:** sonst läuft das Skript als der anmeldende
+  Benutzer, `runuser` scheitert lautlos und der Toast fehlt (`logger` klappt noch).
+- **PATH setzen:** `pam_exec` erbt die minimale sshd-Umgebung, `runuser` liegt in
+  `/sbin` bzw. `/usr/sbin`.
+- **Bus-Adresse aus `/proc/<pid>/environ` von `xfce4-panel`:** ohne systemd-logind
+  gibt es kein `/run/user/UID/bus`, der Bus liegt unter `/tmp/dbus-…`.
+- **Dezimalkomma:** `$EPOCHREALTIME` ist bei `de_DE` `123,456`; die Arithmetik für
+  die Wartezeit bricht sonst zufällig ab (leere Sitzungsart). Deshalb `//[.,]/`.
+- **Syslog statt Journal:** ohne journald landen die Einträge in `/var/log/syslog`
+  (nur mit `sudo` lesbar), `journalctl -t ssh-login-notify` bleibt leer.
+
+**ntfy** (aus, bis eingeschaltet): `NTFY_URL=https://ntfy.sh/<topic>` in
+`/etc/ssh-login-notify.conf` (root-eigen, nicht für andere schreibbar, sonst ignoriert).
+
+**Grenzen:** Die Sitzungsart ist eine Heuristik aus dem Prozessbaum (2 s Wartezeit):
+sehr kurze Kommandos bleiben unbenannt, auch wenn sie z. B. einen Hintergrundprozess
+starten. Der Toast sagt zuverlässig, *dass* jemand drin war, nicht zwingend *was*.
+Zuverlässig wäre nur sshd-seitig (`auditd` auf `execve`, `ForceCommand`-Wrapper).
+Ohne `xfce4-panel` (Server) entfällt der Toast, das Log bleibt. Der Toast steht dort,
+wo `xfce4-notifyd` alle Toasts zeigt (aktuell oben rechts); eine eigene Position
+pro Meldung gibt es nicht.
 
 ## Maschinenspezifische Werte
 
