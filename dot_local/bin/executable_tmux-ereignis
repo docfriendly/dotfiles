@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# tmux-ereignis HOOK SESSION FENSTER-ID FENSTERNAME [PANE]
+# Haengt eine Zeile ans Ereignisprotokoll an, wenn tmux ein Fenster/Pane/eine Session
+# schliesst oder aus einer Session loest. Zweck: nachvollziehen, WER ein Fenster
+# beendet hat (tmux fuehrt selbst kein Protokoll). Aufruf aus Hooks in tmux.conf.
+# Protokoll: ~/.cache/tmux-today/ereignisse.log (auf 2000 Zeilen begrenzt).
+set -u
+LOG="${XDG_CACHE_HOME:-$HOME/.cache}/tmux-today/ereignisse.log"
+mkdir -p "$(dirname "$LOG")"
+
+hook=${1:-?} sess=${2:-} wid=${3:-} wname=${4:-} pane=${5:-}
+
+# Wo standen die Clients im Moment des Ereignisses? (zeigt, wer wo gedrueckt haben kann)
+clients=$(tmux list-clients -F '#{client_name}=#{client_session}:#{window_id}' 2>/dev/null | tr '\n' ' ')
+# Wie viele Sessions enthalten das Fenster noch? (leer = Fenster existiert nicht mehr)
+rest=$(tmux list-windows -a -F '#{window_id} #{session_name}' 2>/dev/null | awk -v w="$wid" '$1 == w { printf "%s ", $2 }')
+
+printf '%s %-14s sess=%s win=%s name=%s pane=%s noch_in=[%s] clients=[%s]\n' \
+  "$(date '+%F %T')" "$hook" "$sess" "$wid" "$wname" "$pane" "${rest% }" "${clients% }" >> "$LOG"
+
+# Begrenzen
+if [ "$(wc -l < "$LOG")" -gt 2000 ]; then
+  tail -n 1500 "$LOG" > "$LOG.tmp" && mv "$LOG.tmp" "$LOG"
+fi
+exit 0
