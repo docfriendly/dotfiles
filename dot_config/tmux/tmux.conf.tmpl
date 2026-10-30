@@ -238,5 +238,13 @@ bind-key -T root MouseDown1StatusLeft choose-session
 bind-key -T root MouseDown1Status { switch-client -t = ; set -gF @drag_win "#{window_id}" }
 bind-key -T root MouseDrag1Status { run-shell "tmux swap-window -d -s '#{@drag_win}' -t '#{window_id}' ; tmux select-window -t '#{@drag_win}'" }
 
+# Prefix-Feedback fuer verschachtelte Sessions (lokal -> SSH -> tmux): solange
+# diese Ebene auf die Folgetaste nach dem Prefix wartet, wird der aktive
+# Fenster-Kasten invertiert. Mit "prefix prefix" wandert die Markierung in die
+# innere Ebene -- sichtbar nur, wenn das Plugin auch dort geladen ist.
+# Muss nach window-status-current-style stehen (liest den Wert als Original).
+# Projekt: ~/Projekte/code/tmux-nested-select-plugin/
+run '{{ .chezmoi.homeDir }}/.config/tmux/nested-select.tmux'
+
 # Initialize TMUX plugin manager (keep this line at the very bottom of tmux.conf)
 run '{{ .chezmoi.homeDir }}/.config/tmux/plugins/tpm/tpm'
