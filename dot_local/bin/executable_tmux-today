@@ -45,6 +45,8 @@ if [ "${1:-}" = "--record" ]; then
         if [ "${prevwin[$client]:-$id}" = "$id" ] && [ "$act" -gt "${zeit[$id]:-0}" ]; then
           zeit[$id]=$act
           geaendert=1
+          # Fenster fuer Today freigeben (Option gehoert zum Fenster, gilt in allen Sessions)
+          tmux set-option -w -t "$id" @today 1 2>/dev/null
         fi
       fi
       prevwin[$client]=$id
@@ -120,12 +122,16 @@ vorhanden_ids=$(tmux list-windows -a -F '#{window_id} #{session_name} #{window_n
   fi
   [ "$skip" = 1 ] || echo "$id"
 done | sort -u)
+# Nur Fenster mit gesetztem @today (setzt der Schreiber bei Eingabe, die Taste
+# Prefix+& in Today loescht es wieder -> Fenster verschwindet bis zur naechsten Eingabe)
+flag_ids=$(tmux list-windows -a -F '#{window_id} #{@today}' | awk '$2 == 1 { print $1 }' | sort -u)
 claude_ids=$(tmux list-panes -a -F '#{pane_current_command} #{window_id}' | awk '$1 == "claude" { print $2 }' | sort -u)
 
 soll_ids=$(
   [ -f "$DATEI" ] && while read -r id t; do
     [ "$t" -ge "$grenze" ] || continue
     printf '%s\n' "$vorhanden_ids" | grep -qx -- "$id" || continue
+    printf '%s\n' "$flag_ids" | grep -qx -- "$id" || continue
     if [ "$NUR_CLAUDE" = 1 ]; then
       printf '%s\n' "$claude_ids" | grep -qx -- "$id" || continue
     fi
