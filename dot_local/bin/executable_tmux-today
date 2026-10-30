@@ -1,0 +1,173 @@
+#!/usr/bin/env bash
+# tmux-today -- haelt die Session "Today" aktuell: dort sind (per link-window)
+# die Fenster verlinkt, in denen DU zuletzt etwas eingegeben hast (Tastatur/Maus),
+# neuestes ganz links. Die Fenster bleiben in ihrer Heimat-Session.
+#
+# Aufruf: tmux-today [-n MAX] [-h STUNDEN] [-a] [-s SESSION] [-w]
+#   -n  hoechstens so viele Fenster (Standard 8)
+#   -h  nur Eingaben der letzten N Stunden (Standard 24)
+#   -a  auch Fenster ohne claude (Standard: nur Fenster, in denen claude laeuft)
+#   -s  Name der Sammel-Session (Standard Today)
+#   -w  danach in die Session wechseln
+#   Ausschluss: ~/.config/tmux/today-ausschluss, Zeilen SESSION oder SESSION:FENSTERNAME
+#   --record  (intern) Schreiber, der die Eingabezeiten mitprotokolliert
+#
+# Quelle der Eingabezeit: tmux kennt nur pro CLIENT, wann zuletzt getippt wurde
+# (client_activity), nicht pro Fenster. Der Schreiber fragt alle 2 s ab und
+# schreibt die Zeit dem Fenster gut, das der Client gerade anzeigt. Er startet
+# sich beim ersten Aufruf selbst und endet mit dem tmux-Server.
+#
+# ACHTUNG: In Today Fenster NIE mit kill-window schliessen -- das killt sie
+# auch in der Heimat-Session. Stattdessen unlink-window (Prefix & ist kill!).
+set -u
+
+CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/tmux-today"
+mkdir -p "$CACHE"
+START=$(tmux display -p '#{start_time}' 2>/dev/null) || exit 1
+DATEI="$CACHE/eingabe.$START"
+
+# ---------- Schreiber ----------
+if [ "${1:-}" = "--record" ]; then
+  exec 9>"$CACHE/recorder.lock"
+  flock -n 9 || exit 0
+  declare -A zeit prev prevwin
+  [ -f "$DATEI" ] && while read -r id t; do zeit[$id]=$t; done < "$DATEI"
+  while tmux list-clients >/dev/null 2>&1; do
+    geaendert=0
+    while read -r client act id; do
+      [ -n "$act" ] || continue
+      if [ "${prev[$client]:-}" != "$act" ]; then
+        prev[$client]=$act
+        # Erster Blick auf einen Client: dessen letzte Eingabe als Startwert nehmen.
+        # Wechselte das Fenster im selben Takt (Klick auf die Statusleiste,
+        # Prefix+n ...), ist das Navigation, keine Eingabe im neuen Fenster:
+        # nicht gutschreiben, erst die naechste Eingabe dort zaehlt.
+        if [ "${prevwin[$client]:-$id}" = "$id" ] && [ "$act" -gt "${zeit[$id]:-0}" ]; then
+          zeit[$id]=$act
+          geaendert=1
+        fi
+      fi
+      prevwin[$client]=$id
+    done < <(tmux list-clients -F '#{client_name} #{client_activity} #{window_id}' 2>/dev/null)
+    if [ "$geaendert" = 1 ]; then
+      for id in "${!zeit[@]}"; do echo "$id ${zeit[$id]}"; done > "$DATEI.tmp" \
+        && mv "$DATEI.tmp" "$DATEI"
+      # Today sofort nachziehen, wenn es sie gibt (sonst rueckt ein Fenster erst
+      # beim naechsten Wechsel in die Session nach vorn). Unveraenderte Reihenfolge
+      # ist ein No-op, die Auswahl bleibt beim aktuellen Fenster.
+      if tmux has-session -t "=Today" 2>/dev/null; then
+        "$0" >/dev/null 2>&1 &
+      fi
+    fi
+    sleep 2
+  done
+  exit 0
+fi
+
+# ---------- Optionen ----------
+MAX=8
+STUNDEN=24
+NUR_CLAUDE=1
+SESS=Today
+WECHSELN=0
+while getopts 'n:h:as:w' o; do
+  case $o in
+    n) MAX=$OPTARG ;;
+    h) STUNDEN=$OPTARG ;;
+    a) NUR_CLAUDE=0 ;;
+    s) SESS=$OPTARG ;;
+    w) WECHSELN=1 ;;
+    *) exit 2 ;;
+  esac
+done
+
+# Nie zwei Laeufe gleichzeitig (Hook kann mehrfach kurz hintereinander feuern)
+exec 8>"$CACHE/lauf.lock"
+flock -n 8 || exit 0
+
+# Schreiber sicherstellen (flock verhindert Doppelstart), kurz auf erste Daten warten
+# 8>&- : den Lauf-Lock-Deskriptor NICHT an den Schreiber vererben, sonst bleibt
+# lauf.lock fuer immer gesperrt und kein weiterer Lauf kommt mehr durch.
+setsid nohup "$0" --record 8>&- >/dev/null 2>&1 &
+for _ in 1 2 3 4 5; do [ -f "$DATEI" ] && break; sleep 0.4; done
+
+grenze=$(( $(date +%s) - STUNDEN * 3600 ))
+
+# Session samt Platzhalter-Fenster anlegen
+if ! tmux has-session -t "=$SESS" 2>/dev/null; then
+  tmux new-session -d -s "$SESS" -n "heute" \
+    "printf 'Sammel-Session: zuletzt von dir benutzte Fenster (max. ${MAX}).\nAktualisieren: tmux-today\n'; exec bash"
+fi
+
+# Kandidaten: existierende Fenster ausserhalb der Sammel-Session
+# Ausschluss: ~/.config/tmux/today-ausschluss, pro Zeile SESSION (ganze Session)
+# oder SESSION:FENSTERNAME (einzelnes Fenster), Muster mit * erlaubt,
+# Leerzeilen und #-Zeilen werden ignoriert
+AUSSCHLUSS="$HOME/.config/tmux/today-ausschluss"
+vorhanden_ids=$(tmux list-windows -a -F '#{window_id} #{session_name} #{window_name}' | while read -r id sn wn; do
+  [ "$sn" = "$SESS" ] && continue
+  skip=0
+  if [ -f "$AUSSCHLUSS" ]; then
+    while read -r muster; do
+      case $muster in ''|'#'*) continue ;; esac
+      # shellcheck disable=SC2254
+      case $muster in
+        *:*) ziel="$sn:$wn" ;;
+        *)   ziel=$sn ;;
+      esac
+      case $ziel in $muster) skip=1; break ;; esac
+    done < "$AUSSCHLUSS"
+  fi
+  [ "$skip" = 1 ] || echo "$id"
+done | sort -u)
+claude_ids=$(tmux list-panes -a -F '#{pane_current_command} #{window_id}' | awk '$1 == "claude" { print $2 }' | sort -u)
+
+soll_ids=$(
+  [ -f "$DATEI" ] && while read -r id t; do
+    [ "$t" -ge "$grenze" ] || continue
+    printf '%s\n' "$vorhanden_ids" | grep -qx -- "$id" || continue
+    if [ "$NUR_CLAUDE" = 1 ]; then
+      printf '%s\n' "$claude_ids" | grep -qx -- "$id" || continue
+    fi
+    echo "$t $id"
+  done < "$DATEI" | sort -rn | head -n "$MAX" | awk '{ print $2 }'
+)
+
+# Nichts tun, wenn Today schon genau so aussieht (verhindert Springen/Flackern)
+ist_ids=$(tmux list-windows -t "=$SESS" -F '#{window_id} #{window_name}' | awk '$2 != "heute" { print $1 }')
+if [ "$ist_ids" = "$soll_ids" ]; then
+  [ "$WECHSELN" = 1 ] && tmux switch-client -t "=$SESS"
+  exit 0
+fi
+
+# Aktuelles Fenster merken: swap-window verschiebt sonst die Auswahl
+aktuell=$(tmux list-windows -t "=$SESS" -F '#{window_active} #{window_id}' | awk '$1 == 1 { print $2 }')
+
+# Veraltete Fenster aus Today loesen (nur Verlinkung, nie kill)
+tmux list-windows -t "=$SESS" -F '#{window_id} #{window_name}' | while read -r id name; do
+  [ "$name" = heute ] && continue
+  printf '%s\n' "$soll_ids" | grep -qx -- "$id" || tmux unlink-window -t "$SESS:$id" 2>/dev/null
+done
+
+# Fehlende Fenster verlinken (-d = Fokus nicht verschieben)
+drin=$(tmux list-windows -t "=$SESS" -F '#{window_id}')
+printf '%s\n' "$soll_ids" | while read -r id; do
+  [ -n "$id" ] || continue
+  printf '%s\n' "$drin" | grep -qx -- "$id" && continue
+  tmux link-window -d -a -s "$id" -t "$SESS:{end}" 2>/dev/null
+done
+
+# Sortieren: zuletzt benutzt ganz links, Platzhalter "heute" ans Ende
+tmux move-window -r -t "=$SESS" 2>/dev/null
+i=0
+printf '%s\n' "$soll_ids" | while read -r id; do
+  [ -n "$id" ] || continue
+  tmux swap-window -d -s "$SESS:$id" -t "$SESS:$i" 2>/dev/null
+  i=$((i + 1))
+done
+
+# Auswahl auf das vorher angezeigte Fenster zuruecksetzen (nur wenn es noch drin ist)
+[ -n "$aktuell" ] && tmux select-window -t "$SESS:$aktuell" 2>/dev/null
+
+[ "$WECHSELN" = 1 ] && tmux switch-client -t "=$SESS"
+exit 0

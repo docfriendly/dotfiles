@@ -200,6 +200,10 @@ set-hook -g client-attached 'run-shell "{{ .chezmoi.homeDir }}/.config/tmux/ipho
 # sonst bleibt die dynamisch aus dem Session-Namen berechnete Kasten-Breite im
 # Session-Knopf links auf dem Stand der zuvor aktiven Session stehen.
 set-hook -g client-session-changed 'run-shell "{{ .chezmoi.homeDir }}/.config/tmux/iphone-mode.sh"'
+# Beim Wechsel in die Sammel-Session "Today" deren Fenster neu aufbauen
+# (zuletzt benutzte Fenster, siehe ~/.local/bin/tmux-today). Zweiter Hook-Eintrag
+# per -a, damit der iphone-mode-Hook oben bleibt.
+set-hook -ag client-session-changed 'if-shell -F "#{==:#{session_name},Today}" "run-shell -b {{ .chezmoi.homeDir }}/.local/bin/tmux-today"'
 # Auch bei Layout-Aenderungen (u.a. Zoom per Prefix+z) neu ausfuehren, damit die
 # Fenster-Tab-Breite im Laptop-Zweig sofort neu berechnet wird, statt erst beim
 # naechsten Attach/Session-Wechsel -- empirisch verifiziert (19.08.2026, Scratch-
