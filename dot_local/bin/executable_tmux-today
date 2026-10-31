@@ -25,6 +25,7 @@ CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/tmux-today"
 mkdir -p "$CACHE"
 START=$(tmux display -p '#{start_time}' 2>/dev/null) || exit 1
 DATEI="$CACHE/eingabe.$START"
+NURHOOK="$HOME/.config/tmux/today-nur-hook"
 
 # ---------- Schreiber ----------
 if [ "${1:-}" = "--record" ]; then
@@ -42,7 +43,9 @@ if [ "${1:-}" = "--record" ]; then
         # Wechselte das Fenster im selben Takt (Klick auf die Statusleiste,
         # Prefix+n ...), ist das Navigation, keine Eingabe im neuen Fenster:
         # nicht gutschreiben, erst die naechste Eingabe dort zaehlt.
-        if [ "${prevwin[$client]:-$id}" = "$id" ] && [ "$act" -gt "${zeit[$id]:-0}" ]; then
+        # Existiert die Datei today-nur-hook, schreibt der Schreiber nichts gut:
+        # dann zaehlt nur --touch (Claude-Hook UserPromptSubmit = Prompt abgeschickt).
+        if [ ! -e "$NURHOOK" ] && [ "${prevwin[$client]:-$id}" = "$id" ] && [ "$act" -gt "${zeit[$id]:-0}" ]; then
           zeit[$id]=$act
           geaendert=1
           # Fenster fuer Today freigeben (Option gehoert zum Fenster, gilt in allen Sessions)
@@ -52,6 +55,10 @@ if [ "${1:-}" = "--record" ]; then
       prevwin[$client]=$id
     done < <(tmux list-clients -F '#{client_name} #{client_activity} #{window_id}' 2>/dev/null)
     if [ "$geaendert" = 1 ]; then
+      # Einträge von --touch (Hook) nicht überschreiben: neuere Zeiten aus der Datei übernehmen
+      [ -f "$DATEI" ] && while read -r id t; do
+        [ "$t" -gt "${zeit[$id]:-0}" ] && zeit[$id]=$t
+      done < "$DATEI"
       for id in "${!zeit[@]}"; do echo "$id ${zeit[$id]}"; done > "$DATEI.tmp" \
         && mv "$DATEI.tmp" "$DATEI"
       # Today sofort nachziehen, wenn es sie gibt (sonst rueckt ein Fenster erst
@@ -63,6 +70,26 @@ if [ "${1:-}" = "--record" ]; then
     fi
     sleep 2
   done
+  exit 0
+fi
+
+# ---------- Hook: Prompt abgeschickt ----------
+# tmux-today --touch [PANE]  (aus Claude-Hook UserPromptSubmit; $CLAUDE_TMUX_PANE
+# setzt der claude()-Wrapper, $TMUX_PANE ist im Hook gefiltert)
+if [ "${1:-}" = "--touch" ]; then
+  pane=${2:-${CLAUDE_TMUX_PANE:-${TMUX_PANE:-}}}
+  [ -n "$pane" ] || exit 0
+  id=$(tmux display -p -t "$pane" '#{window_id}' 2>/dev/null) || exit 0
+  [ -n "$id" ] || exit 0
+  (
+    flock 7
+    { awk -v i="$id" '$1 != i' "$DATEI" 2>/dev/null; echo "$id $(date +%s)"; } > "$DATEI.touch.$$" \
+      && mv "$DATEI.touch.$$" "$DATEI"
+  ) 7>"$CACHE/datei.lock"
+  tmux set-option -w -t "$id" @today 1 2>/dev/null
+  if tmux has-session -t "=Today" 2>/dev/null; then
+    setsid nohup "$0" >/dev/null 2>&1 &
+  fi
   exit 0
 fi
 
