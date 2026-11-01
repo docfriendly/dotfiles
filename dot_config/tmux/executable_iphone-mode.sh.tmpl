@@ -42,7 +42,12 @@ if [ "$(tmux show-environment IPHONE_CLIENT 2>/dev/null)" = "IPHONE_CLIENT=true"
   # _name_trunc (vorher 4).
   _tab_w=8
   _marker_w=2
-  _flags_w=2
+  # Flags 1 statt 2 Zellen: der Nummernbereich (_num_area_w) wird dadurch 3
+  # breit und fasst zweistellige Nummer + Link-Glyph ("10" + U+F0C1). Bei
+  # 2 war die Zeile 1 des Tabs mit "10"+Link 11 statt 10 Zellen breit; tmux
+  # scrollt die Tab-Liste je Zeile einzeln, die Zeilen rutschten dadurch um
+  # 1 Zelle gegeneinander (Fund 01.11.2026, AGENTS:10 "claude", iPhone).
+  _flags_w=1
   _name_trunc=7
   # Zoom-Marker hier 1 Zelle ("⌕" U+2315) statt 🔍 (2 Zellen): ▶ + 🔍 = 3 sprengten
   # die 2 Zellen des Marker-Bereichs, Zeile 1 war dann 1 Zelle breiter als
@@ -219,8 +224,14 @@ _flags_marker="#{s/Z//:window_flags}"
 # noch daneben, ist aber nicht mehr eingebunden. Kommas im Style mit "#,".
 _claude_prefix='#{?#{==:#{@claude_win_state},busy},#[bg=colour175#,fg=black],#{?#{==:#{@claude_win_state},waiting},#[bg=colour108#,fg=black],}}'
 
-tmux set -g window-status-format "${_pip_prefix}${_claude_prefix}┌ #{p${_marker_w}:${_pip_marker}${_zoom_marker}}#{p${_num_area_w}:#{p-${_num_center_m}:#{window_index}}${_shared_marker}}#{p-${_flags_w}:${_flags_marker}} ┐#[default]"
-tmux set -g window-status-current-format "┌ #{p${_marker_w}:${_pip_marker}${_zoom_marker}}#{p${_num_area_w}:#{p-${_num_center_m}:#{window_index}}${_shared_marker}}#{p-${_flags_w}:${_flags_marker}} ┐"
+# Jeder der drei Bereiche (Marker, Nummer+Link, Flags) wird mit #{=/N/:...}
+# hart auf seine Breite gekappt und danach mit #{pN:...} aufgefuellt: ein zu
+# langer Inhalt (zweistellige Nummer + Link-Glyph, mehrere Flags) kann die
+# Zeile 1 so nie breiter machen als Zeile 2 (sonst scrollt tmux die beiden
+# Statuszeilen unterschiedlich weit, Fund 01.11.2026). Ueberlange Inhalte
+# werden stattdessen abgeschnitten (hinten, bei den Flags also das seltenere).
+tmux set -g window-status-format "${_pip_prefix}${_claude_prefix}┌ #{p${_marker_w}:#{=/${_marker_w}/:${_pip_marker}${_zoom_marker}}}#{p${_num_area_w}:#{=/${_num_area_w}/:#{p-${_num_center_m}:#{window_index}}${_shared_marker}}}#{p-${_flags_w}:#{=/${_flags_w}/:${_flags_marker}}} ┐#[default]"
+tmux set -g window-status-current-format "┌ #{p${_marker_w}:#{=/${_marker_w}/:${_pip_marker}${_zoom_marker}}}#{p${_num_area_w}:#{=/${_num_area_w}/:#{p-${_num_center_m}:#{window_index}}${_shared_marker}}}#{p-${_flags_w}:#{=/${_flags_w}/:${_flags_marker}}} ┐"
 
 # Name-Ausdruck in Einzelschritten statt einer verschachtelten Zeile, damit
 # lesbar bleibt, was mit "claude-" passiert: Präfix weg -> auf _name_trunc
