@@ -1,0 +1,60 @@
+#!/bin/bash
+set -eufo pipefail
+
+{{ if ne .chezmoi.os "darwin" -}}
+# ══════════════════════════════════════════════════════════════════
+# XFWM4: BILDSCHIRM-ZOOM PER ALT + SCROLL (nur Linux/Xfce)
+# xfwm4 kann den ganzen Schirm per Compositor zoomen: easy_click-Modifier
+# (Standard Alt) + Mausrad. Auf dem Trackpoint = Mitteltaste halten und den
+# Stick bewegen (libinput-Button-Scrolling). Stufen 1/16, max. 16x, ab ca.
+# 4x pixelig. Eingefuehrt/getestet am x230 (31.10./01.11.2026).
+#
+# Nur xfconf-query statt ganzer xfwm4.xml: die Datei enthaelt auch Theme und
+# Fensterlayout, und xfconfd liest sie nur einmal beim Start (siehe README,
+# Abschnitt XFCE-Panel). xfconf-query wirkt live und ist idempotent.
+#
+# Voraussetzung: Compositor muss laufen (use_compositing=true UND tatsaechlich
+# aktiv). Am x230 hat nach 7 Tagen Uptime erst ein frischer
+#   xfwm4 --replace
+# den Zoom zum Laufen gebracht - ohne Compositor-Owner passiert bei Alt+Scroll
+# nichts, die Scroll-Ereignisse gehen an das Programm (Browser: Verlauf).
+# Pruefen: python3 -c 'from Xlib import display as D;d=D.Display();
+#   print(d.get_selection_owner(d.intern_atom("_NET_WM_CM_S0")))'
+# (xprop -root zeigt die Selection NICHT an.)
+#
+# Konflikt: Alt+Mitteltaste legt sonst ein Fenster nach hinten, Alt+Scroll
+# gehoert dann xfwm4. Aenderungen nur ueber diese Properties; easy_click
+# bleibt bewusst bei Alt (Control wuerde Strg+Klick in allen Programmen
+# abfangen).
+# ══════════════════════════════════════════════════════════════════
+
+if ! command -v xfconf-query >/dev/null 2>&1; then
+  echo "==> xfwm4-Zoom uebersprungen: xfconf-query fehlt." >&2
+  exit 0
+fi
+
+if [ -z "${DISPLAY:-}" ]; then
+  echo "==> xfwm4-Zoom uebersprungen: kein \$DISPLAY (keine X-Sitzung)." >&2
+  exit 0
+fi
+
+if ! xfconf-query -c xfwm4 -l >/dev/null 2>&1; then
+  echo "==> xfwm4-Zoom uebersprungen: xfwm4-Kanal nicht lesbar." >&2
+  exit 0
+fi
+
+set_bool() {
+  local prop="$1" want="$2" cur
+  cur="$(xfconf-query -c xfwm4 -p "$prop" 2>/dev/null || true)"
+  if [ "$cur" = "$want" ]; then
+    echo "==> xfwm4 $prop bereits $want, ueberspringe."
+  else
+    echo "==> xfwm4 $prop: '${cur:-<nicht gesetzt>}' -> $want"
+    xfconf-query -c xfwm4 -p "$prop" -n -t bool -s "$want"
+  fi
+}
+
+set_bool /general/use_compositing true
+set_bool /general/zoom_desktop true
+set_bool /general/zoom_pointer true
+{{ end -}}
