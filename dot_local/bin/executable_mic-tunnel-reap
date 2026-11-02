@@ -1,0 +1,27 @@
+#!/bin/bash
+# mic-tunnel-reap -- nur x220 (Empfangsseite des Mikro-Tunnels vom x230).
+#
+# Raeumt einen TOTEN Tunnel-Socket ab. Anlass 02.11.2026: Der x230 stuerzte ab,
+# die Server-Seite des Tunnels (sshd-Session + "mic-tunnel-halter") blieb halb
+# offen und hielt /run/user/1000/x230-pulse als LISTEN. Jede Verbindung dorthin
+# wird angenommen und laeuft ins Leere -> libpulse/arecord meldet beim Diktat
+# (lange Leertaste in Claude Code) "ALSA lib pulse.c:242:(pulse_connect)
+# PulseAudio: Unable to connect: Timeout" und faellt NICHT auf den lokalen
+# Pulse-Socket der PULSE_SERVER-Liste zurueck. Das Aufraeumen im Watcher auf dem
+# x230 greift erst beim naechsten Neuaufbau (und braucht dafuer Netz zum x220).
+#
+# Test: echtes Pulse-Protokoll durch den Socket (pactl info, 3 s). Antwortet
+# nichts -> Halter + zugehoerige sshd-Session beenden, Socket loeschen.
+# Kein Socket / Tunnel gesund -> tut nichts (schnell, ~50 ms).
+# Aufruf: aus dem claude()-Wrapper vor dem Start; von Hand: mic-tunnel-reap -v
+SOCK=/run/user/$(id -u)/x230-pulse
+[ -S "$SOCK" ] || exit 0
+PULSE_SERVER="unix:$SOCK" timeout 3 pactl info >/dev/null 2>&1 && exit 0
+
+for p in $(pgrep -u "$(id -u)" -f '^[m]ic-tunnel-halter '); do
+    pp=$(ps -o ppid= -p "$p" | tr -d ' ')
+    case "$(ps -o args= -p "${pp:-0}")" in sshd*) kill "$pp" ;; esac
+    kill "$p"
+done
+rm -f "$SOCK"
+echo "mic-tunnel-reap: toter Mikro-Tunnel-Socket abgeraeumt (x230 neu entmuten oder warten)" >&2

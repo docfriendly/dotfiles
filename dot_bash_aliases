@@ -284,6 +284,8 @@ _reltime_prefix() {
 # bei jedem Start neu (am 25.09.2026 mit einem einzelnen Socket bestaetigt,
 # mit der Liste in einer laufenden Session noch nicht).
 claude() {
+    # Toten Tunnel-Socket vorher abraeumen (sonst Pulse-Timeout beim Diktat, 02.11.2026)
+    [ -S "/run/user/$UID/x230-pulse" ] && command -v mic-tunnel-reap >/dev/null && mic-tunnel-reap
     local -a envs=("PULSE_SERVER=unix:/run/user/$UID/x230-pulse unix:/run/user/$UID/pulse/native")
     [ -n "$TMUX" ] && envs+=("CLAUDE_TMUX_PANE=$(tmux display-message -p '#{pane_id}')")
     env "${envs[@]}" claude "$@"
