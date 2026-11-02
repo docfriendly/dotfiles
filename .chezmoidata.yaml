@@ -4,6 +4,10 @@ machines:
       top: true
       alarm: true
       hibernate: true
+      # Akku-Schwellen (%): Gauge faellt unter ~22 % aus (02.11.2026: Halt bei 22 %), daher frueh
+      warn1: 45 # ntfy Stufe 1 (high)
+      warn2: 33 # ntfy Stufe 2 (urgent), muss ueber hib_at liegen
+      hib_at: 30 # Hibernate
       log: "Sync/vault/SECOND_BRAIN/x220-forensics-unplanned-restart/x220_heartbeat.log" # relativ zu $HOME
     sysvinit: true # bootet mit sysvinit statt systemd, siehe run_onchange_after_51-install-wlan-monitor-init.sh.tmpl
     # Syncthing: autostart = @reboot-Cron (run_onchange_after_76); die uebrigen
