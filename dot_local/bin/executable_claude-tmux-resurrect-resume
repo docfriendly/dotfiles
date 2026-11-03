@@ -1,68 +1,212 @@
-#!/bin/bash
-set -euo pipefail
+#!/usr/bin/python3
+"""Tippt in wiederhergestellte tmux-Panes `claude --resume <id>` vor (ohne Enter).
 
-# Wird von tmux-resurrect als @resurrect-hook-post-restore-all aufgerufen
-# (auch beim automatischen continuum-restore beim Serverstart). resurrect
-# stellt Pane-Titel unabhaengig davon wieder her, ob der Prozess selbst neu
-# gestartet wird -- "claude" steht bewusst NICHT in @resurrect-processes, ein
-# wiederhergestelltes Claude-Code-Pane landet also als leere Shell mit dem
-# alten Titel "✳ <aiTitle>" (den Claude Code per OSC gesetzt hatte).
-#
-# Claude Code schreibt exakt diesen aiTitle-String zusammen mit der
-# sessionId in jede Transkriptdatei: {"type":"ai-title","aiTitle":"...",
-# "sessionId":"..."}. Darueber laesst sich die passende Session zurueck-
-# finden, ohne dass man wie bisher manuell durch die "claude --resume"-Liste
-# suchen muss. Verifiziert 26.08.2026 (SECOND_BRAIN/-Session ueber genau
-# dieses Problem).
-#
-# Bewusst OHNE automatisches Enter: das Pane bekommt nur den fertigen
-# "claude --resume <id>"-Befehl eingetippt, der User bestaetigt selbst.
-# Ein automatischer, unbeaufsichtigter Start von Claude-Code-Sessions bei
-# jedem (auch ungewollten) tmux-Serverneustart waere sonst ueberraschend.
+Wird von tmux-resurrect als @resurrect-hook-post-restore-all aufgerufen (auch
+beim continuum-Restore nach Serverstart). "claude" steht bewusst NICHT in
+@resurrect-processes: ein Claude-Pane kommt als leere Shell zurueck, behaelt
+aber den alten Pane-Titel ("✳ <Titel>"), den Claude Code per OSC gesetzt hat.
+Genau dieser Titel steht auch in status-right -- darueber ordnet der Nutzer
+Fenster und Sessions zu. Das Skript LIEST Pane-Titel nur und aendert sie nie.
 
-PROJECTS_DIR="$HOME/.claude/projects"
-MARKER="✳ "
+Titelquellen im Transkript (jeweils der letzte Eintrag pro Session gilt):
+  {"type":"custom-title","customTitle":...}   -- per /rename vergebener Name
+  {"type":"agent-name","agentName":...}       -- dasselbe, zweite Schreibweise
+  {"type":"ai-title","aiTitle":...}           -- KI-generierter Titel
+Vorrang: Name > aiTitle. Tie-Breaker: cwd == Pane-Pfad, dann juengste Datei.
 
-[ -d "$PROJECTS_DIR" ] || exit 0
+Frueherer Fehler (behoben 03.11.2026): die Bash-Fassung nutzte
+`grep ... | grep -m1 ...` unter `set -o pipefail`; bei langen Sessions bekam das
+erste grep SIGPIPE (141) und das ganze Skript brach beim ersten Treffer ab.
+Ausserdem kannte sie nur aiTitle, keine /rename-Namen.
 
-tmux list-panes -a -F "#{pane_id}|#{pane_title}|#{pane_current_path}|#{pane_current_command}" |
-while IFS='|' read -r pane_id title path cmd; do
-	case "$title" in
-		"$MARKER"*) ;;
-		*) continue ;;
-	esac
-	[ "$cmd" = "claude" ] && continue   # laeuft schon (oder wurde manuell resumed)
+Aufruf:  claude-tmux-resurrect-resume [--dry-run] [--verbose]
+  --dry-run  nichts tippen, nur ausgeben, was getippt wuerde
+  --verbose  auch Panes ohne Treffer und Ueberspringgruende melden
+"""
+import json
+import os
+import re
+import subprocess
+import sys
 
-	ai_title="${title#"$MARKER"}"
+PROJECTS = os.path.expanduser("~/.claude/projects")
+# "✳" im Leerlauf, Braille-Spinner (U+2800..U+28FF) waehrend Claude arbeitet
+TITLE_RE = re.compile(r"^(?:✳|[⠀-⣿]|✻|✶|✢|·) (.+)$")
+SHELLS = {"bash", "zsh", "sh", "fish", "dash"}
+DRY = "--dry-run" in sys.argv
+VERBOSE = "--verbose" in sys.argv or DRY
 
-	# aiTitle ist praktisch eindeutig (KI-generiert), cwd dient nur als
-	# Tie-Breaker bei mehreren Treffern -- Unterordner mit eigenem, aber
-	# verschachteltem Claude-Code-Namespace speichern im Transkript teils
-	# noch den alten Wurzelpfad statt des tatsaechlichen Unterordners
-	# (empirisch gefunden 26.08.2026, siehe .../ios-ssh-clients-vergleich).
-	best_session=""
-	best_mtime=0
-	cwd_session=""
-	cwd_mtime=0
-	while IFS= read -r f; do
-		[ -f "$f" ] || continue
-		sid=$(grep -F "\"aiTitle\":\"$ai_title\"" "$f" | grep -m1 -o '"sessionId":"[^"]*"' | cut -d'"' -f4)
-		[ -n "$sid" ] || continue
-		mtime=$(stat -c %Y "$f")
-		if [ "$mtime" -gt "$best_mtime" ]; then
-			best_mtime=$mtime
-			best_session="$sid"
-		fi
-		file_cwd=$(grep -m1 -o '"cwd":"[^"]*"' "$f" | cut -d'"' -f4)
-		if [ "$file_cwd" = "$path" ] && [ "$mtime" -gt "$cwd_mtime" ]; then
-			cwd_mtime=$mtime
-			cwd_session="$sid"
-		fi
-	done < <(grep -rlF "\"aiTitle\":\"$ai_title\"" "$PROJECTS_DIR"/*/*.jsonl 2>/dev/null)
 
-	[ -n "$cwd_session" ] && best_session="$cwd_session"
+def log(msg):
+    if VERBOSE:
+        print(msg, file=sys.stderr)
 
-	if [ -n "$best_session" ]; then
-		tmux send-keys -t "$pane_id" "claude --resume $best_session"
-	fi
-done
+
+def parse_lines(lines, sid_default):
+    """-> dict(sid, names:set, ai:set, last_name, last_ai, cwd) fuer eine Datei."""
+    info = {"sid": sid_default, "names": set(), "ai": set(),
+            "last_name": None, "last_ai": None, "cwd": None}
+    for line in lines:
+        if ('"customTitle"' in line or '"agentName"' in line
+                or '"aiTitle"' in line):
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            t = d.get("type")
+            if t == "custom-title" and d.get("customTitle"):
+                info["names"].add(d["customTitle"])
+                info["last_name"] = d["customTitle"]
+            elif t == "agent-name" and d.get("agentName"):
+                info["names"].add(d["agentName"])
+                info["last_name"] = d["agentName"]
+            elif t == "ai-title" and d.get("aiTitle"):
+                info["ai"].add(d["aiTitle"])
+                info["last_ai"] = d["aiTitle"]
+        elif info["cwd"] is None and '"cwd":"' in line:
+            m = re.search(r'"cwd":"((?:[^"\\]|\\.)*)"', line)
+            if m:
+                info["cwd"] = m.group(1)
+    return info
+
+
+def scan(path, archived):
+    sid = os.path.basename(path).split(".")[0]
+    try:
+        if archived:
+            out = subprocess.run(["zstd", "-dcq", "--", path],
+                                 capture_output=True, check=True).stdout
+            info = parse_lines(out.decode("utf-8", "replace").splitlines(), sid)
+        else:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                info = parse_lines(f, sid)
+        info["mtime"] = os.stat(path).st_mtime
+    except (OSError, subprocess.SubprocessError):
+        return None
+    info["archived"] = archived
+    return info
+
+
+def index(archived):
+    suffix = ".jsonl.zst" if archived else ".jsonl"
+    res = []
+    try:
+        projects = os.listdir(PROJECTS)
+    except OSError:
+        return res
+    for p in projects:
+        d = os.path.join(PROJECTS, p)
+        if not os.path.isdir(d):
+            continue
+        for fn in os.listdir(d):
+            if fn.endswith(suffix):
+                info = scan(os.path.join(d, fn), archived)
+                if info and (info["names"] or info["ai"]):
+                    res.append(info)
+    return res
+
+
+def candidates(title, sessions):
+    """Treffer als Liste (rang, info); kleinerer Rang = besser."""
+    out = []
+    for s in sessions:
+        if title == s["last_name"]:
+            rank = 0
+        elif title in s["names"]:
+            rank = 1
+        elif title == s["last_ai"]:
+            rank = 2
+        elif title in s["ai"]:
+            rank = 3
+        else:
+            continue
+        out.append((rank, s))
+    return out
+
+
+def panes():
+    fmt = "#{pane_id}\t#{pane_title}\t#{pane_current_path}\t#{pane_current_command}"
+    out = subprocess.run(["tmux", "list-panes", "-a", "-F", fmt],
+                         capture_output=True, text=True).stdout
+    seen = set()
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) != 4 or parts[0] in seen:  # verlinkte Fenster doppelt
+            continue
+        seen.add(parts[0])
+        yield parts
+
+
+def main():
+    if not os.path.isdir(PROJECTS):
+        return 0
+    todo = []  # (pane_id, title, path)
+    running = set()  # Titel, die schon in einem laufenden claude-Pane stehen
+    all_panes = list(panes())
+    for pane_id, title, path, cmd in all_panes:
+        m = TITLE_RE.match(title)
+        if m and cmd == "claude":
+            running.add(m.group(1))
+    for pane_id, title, path, cmd in all_panes:
+        m = TITLE_RE.match(title)
+        if not m:
+            continue
+        if cmd == "claude":
+            log(f"{pane_id}: laeuft schon claude, uebersprungen")
+            continue
+        if cmd not in SHELLS:
+            log(f"{pane_id}: Kommando '{cmd}' ist keine Shell, uebersprungen")
+            continue
+        if m.group(1) in running:  # Schwester-Pane im selben Fenster, Titel geerbt
+            log(f"{pane_id}: Titel '{m.group(1)}' laeuft schon in anderem Pane, uebersprungen")
+            continue
+        todo.append((pane_id, m.group(1), path))
+    if not todo:
+        return 0
+
+    sessions = index(archived=False)
+    used = set()
+    unmatched = []
+
+    def assign(title, path, pool):
+        cands = [(r, s) for r, s in candidates(title, pool)
+                 if s["sid"] not in used]
+        if not cands:
+            return None
+        cands.sort(key=lambda c: (c[0], c[1]["cwd"] != path, -c[1]["mtime"]))
+        return cands[0][1]
+
+    results = {}
+    for pane_id, title, path in todo:
+        s = assign(title, path, sessions)
+        if s:
+            used.add(s["sid"])
+            results[pane_id] = s
+        else:
+            unmatched.append((pane_id, title, path))
+
+    if unmatched:  # Archiv (>30 Tage) nur bei Bedarf, ist langsamer
+        archived = index(archived=True)
+        for pane_id, title, path in unmatched:
+            s = assign(title, path, archived)
+            if s:
+                used.add(s["sid"])
+                results[pane_id] = s
+            else:
+                log(f"{pane_id}: KEIN TREFFER fuer '{title}'")
+
+    for pane_id, title, path in todo:
+        s = results.get(pane_id)
+        if not s:
+            continue
+        sid = s["sid"]
+        cmd = (f"claude-entpacken {sid} && claude --resume {sid}"
+               if s["archived"] else f"claude --resume {sid}")
+        log(f"{pane_id}: '{title}' -> {cmd}")
+        if not DRY:
+            subprocess.run(["tmux", "send-keys", "-t", pane_id, "-l", cmd])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
