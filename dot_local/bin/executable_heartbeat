@@ -84,6 +84,11 @@ ZONE0=$(zone_by_type acpitz)
 MAINS=$(ps_by_type Mains); BATDEV=$(ps_by_type Battery)
 AC=$(r "${MAINS:+$MAINS/online}");       AC=${AC:-?}
 BAT=$(r "${BATDEV:+$BATDEV/capacity}");  BAT=${BAT:-?}
+# Akku-Spannung/-Strom (Stand 04.11.2026): die Prozentanzeige bricht unter ~22 % weg
+# (Vorfall 7: 21 -> 6 % in 38 s, danach Halt); Spannung unter Last ist der ehrlichere Wert.
+# sysfs liefert uV/uA; hier mV/mA, Strom als Betrag (Vorzeichen je nach Treiber).
+vmv() { local v; v=$(r "${BATDEV:+$BATDEV/$1}"); if [[ "$v" =~ ^-?[0-9]+$ ]]; then echo $(( ${v#-} / 1000 )); else echo '?'; fi; }
+VBAT=$(vmv voltage_now); IBAT=$(vmv current_now)
 
 TEMP=$(mc "$ZONE0/temp")                                  # == altes thermal_zone0 (Rueckwaertskompat)
 PKG=$(mc "$(ct_input 'Package id 0')")                    # Package-Temp = fuehrt beim Freeze
@@ -121,7 +126,7 @@ if [ -f "$LOG" ] && [ "$(stat -c %s "$LOG" 2>/dev/null || echo 0)" -gt 5242880 ]
   gzip -c "$LOG" > "$LOG.$(date +%Y%m%d-%H%M).gz" && : > "$LOG"
 fi
 
-echo "$TS AC=${AC} BAT=${BAT}% TEMP=${TEMP}C PKG=${PKG}C CORE=${C0}/${C1}C FAN=${FAN}RPM LOAD=${LOAD} TOP=${TOP} RUN/BLK=${RUNBLK} PSIio=${PSI_IO} PSIcpu=${PSI_CPU} D=${DST} HOST=${HOST}" >> "$LOG"
+echo "$TS AC=${AC} BAT=${BAT}% TEMP=${TEMP}C PKG=${PKG}C CORE=${C0}/${C1}C FAN=${FAN}RPM LOAD=${LOAD} TOP=${TOP} RUN/BLK=${RUNBLK} PSIio=${PSI_IO} PSIcpu=${PSI_CPU} D=${DST} VBAT=${VBAT}mV IBAT=${IBAT}mA HOST=${HOST}" >> "$LOG"
 
 [ "${HB_ALARM:-0}" = 1 ] || exit 0   # Alarme/Hibernate nur, wenn der Host es ausdruecklich will
 
