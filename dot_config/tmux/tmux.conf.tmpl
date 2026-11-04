@@ -189,6 +189,13 @@ bind -T pip_prefix C-Space send-prefix
 bind -T pip_prefix d   detach-client
 bind -T pip_prefix P   run-shell '{{ .chezmoi.homeDir }}/.config/tmux/tmux-pip-toggle.sh --unlink-popup'
 bind -T pip_prefix [   copy-mode
+# Tasten ans AUSGANGSfenster (@pip_origin) ohne das Popup zu verlassen, ueber
+# tmux-pip-toggle.sh --send (protokolliert nach ~/.cache/tmux-pip-send.log).
+# -r = Repeat: Prefix+Tab, dann Tab Tab e ohne neues Prefix (repeat-time der _pip-Session).
+bind -r -T pip_prefix Enter run-shell '{{ .chezmoi.homeDir }}/.config/tmux/tmux-pip-toggle.sh --send Enter'
+bind -r -T pip_prefix e     run-shell '{{ .chezmoi.homeDir }}/.config/tmux/tmux-pip-toggle.sh --send -l Enter'
+bind -r -T pip_prefix Tab   run-shell '{{ .chezmoi.homeDir }}/.config/tmux/tmux-pip-toggle.sh --send Tab'
+bind -r -T pip_prefix j     run-shell '{{ .chezmoi.homeDir }}/.config/tmux/tmux-pip-toggle.sh --send -l Ja'
 bind -T pip_prefix Z   detach-client -E "{{ .chezmoi.homeDir }}/.config/tmux/tmux-pip-toggle.sh --zoom-toggle"
 
 # Termius (iPhone 12 mini) meldet sich per SSH-Env-Var IPHONE_CLIENT=true (siehe sshd_config AcceptEnv).

@@ -28,6 +28,9 @@
 #             naechste Prefix+P im Ausgangsfenster startet den Picker neu
 #   Prefix+d  Popup nur schliessen, Zuordnung bleibt
 #   Prefix+[  copy-mode im Zielfenster (Scrollback)
+#   Prefix+Enter / Tab  schickt die Taste Enter bzw. Tab ans Ausgangsfenster
+#   Prefix+e / j        tippt den TEXT "Enter" bzw. "Ja" ins Ausgangsfenster (send-keys -l)
+#             ans Ausgangsfenster (@pip_origin); repeatable: Prefix+Tab, Tab, e
 #
 # Gespeicherte Ziele sind Namen ("SSH:server"), keine Indizes: ueberleben
 # Umsortieren und Ersetzen des Fensters. Existiert/eindeutig? -> valid_target;
@@ -76,6 +79,8 @@ show_popup() {
   tmux set-option -t "$PIP_SESSION" key-table pip
   tmux set-option -t "$PIP_SESSION" prefix None
   tmux set-option -t "$PIP_SESSION" prefix2 None
+  # Repeat-Fenster fuer Prefix+Tab/Enter ans Ausgangsfenster (-r-Bindings).
+  tmux set-option -t "$PIP_SESSION" repeat-time 3000
 
   # Hinweiszeile: eine einzige farbige Zeile am oberen Rand der Pane (pane-
   # border-status top) mit den Popup-Kommandos. Der eigentliche tmux-
@@ -83,7 +88,7 @@ show_popup() {
   # globale Option @pip_zoom (siehe Schleife unten).
   tmux set-option -t "$PIP_SESSION" pane-border-status top
   tmux set-option -t "$PIP_SESSION" pane-border-format \
-    "#[bg=colour108#,fg=black] PiP  |  Prefix+Z #{?#{==:#{@pip_zoom},1},Verkleinern,Vollbild}  |  Prefix+P Zuordnung loesen  |  Prefix+d Exit "
+    "#[bg=colour108#,fg=black] PiP | Prefix+ Z #{?#{==:#{@pip_zoom},1},klein,gross} | e/Tab/j=Haupt | P loesen | d zu "
 
   # Zoom (Prefix+Z im Popup): ein display-popup laesst sich nach dem Oeffnen
   # nicht in der Groesse aendern. Deshalb ist Prefix+Z per
@@ -165,6 +170,26 @@ if [ "$1" = "--remember" ]; then
   chosen="$(normalize "$3")"
   tmux set-option -w -t "$cur_win" @pip_target "$chosen"
   show_popup "$chosen" "$cur_win"
+  exit 0
+fi
+
+# --send <tmux-Tasten...>: Tasten ans Ausgangsfenster (@pip_origin) schicken
+# (Prefix+e/Enter/Tab/j im Popup). Jeder Aufruf wird in
+# ~/.cache/tmux-pip-send.log protokolliert (Ursprung + Ergebnis), damit man
+# sieht, ob die Taste ankam -- im Popup sind Fehlermeldungen unsichtbar.
+if [ "$1" = "--send" ]; then
+  shift
+  origin="$(tmux show-options -gqv @pip_origin)"
+  mkdir -p "$HOME/.cache"
+  if [ -z "$origin" ]; then
+    echo "$(date +%T) KEIN-ORIGIN keys=$*" >> "$HOME/.cache/tmux-pip-send.log"
+    exit 0
+  fi
+  if err="$(tmux send-keys -t "$origin" "$@" 2>&1)"; then
+    echo "$(date +%T) ok origin=$origin keys=$*" >> "$HOME/.cache/tmux-pip-send.log"
+  else
+    echo "$(date +%T) FEHLER origin=$origin keys=$* : $err" >> "$HOME/.cache/tmux-pip-send.log"
+  fi
   exit 0
 fi
 
