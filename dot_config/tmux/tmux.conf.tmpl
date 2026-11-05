@@ -138,7 +138,10 @@ set -g @resurrect-delete-backup-after '7'
 # noch sichtbarem altem Claude-Code-Fenstertitel automatisch den passenden
 # "claude --resume <id>"-Befehl eintippen, statt manuell durch die Resume-
 # Liste suchen zu muessen. Siehe Skript-Kommentar fuer Details/Verifikation.
-set -g @resurrect-hook-post-restore-all '{{ .chezmoi.homeDir }}/.local/bin/claude-tmux-resurrect-resume'
+# tmux-resurrect-nachher verwirft vorher die wiederhergestellte Session Today
+# (leere Kopien statt Links), ruft dann claude-tmux-resurrect-resume und baut
+# Today per tmux-today neu auf.
+set -g @resurrect-hook-post-restore-all '{{ .chezmoi.homeDir }}/.local/bin/tmux-resurrect-nachher'
 
 # Other examples:
 # set -g @plugin 'github_username/plugin_name'
