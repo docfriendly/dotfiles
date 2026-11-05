@@ -44,6 +44,8 @@ machines:
   t410s:
     heartbeat:
       top: true
+      dns: true # DNS-Sensor im Heartbeat (Feld DNS=), 05.11.2026
+    dnswatch: true # Resolver-Alarm per ntfy, Cron alle 5 Min (run_onchange_after_54)
     syncthing: # siehe x220
       autostart: true
       localDiscovery: true

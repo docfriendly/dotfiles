@@ -1,0 +1,42 @@
+#!/bin/bash
+set -eufo pipefail
+
+{{- $machine := index .machines .chezmoi.hostname -}}
+{{- if not $machine -}}
+{{   fail (printf "run_onchange_after_54-install-dnswatch-cron: unbekannter Hostname %q - bitte Eintrag in .chezmoidata.yaml unter machines.%s ergaenzen" .chezmoi.hostname .chezmoi.hostname) }}
+{{- end }}
+{{- $on := false }}{{ if hasKey $machine "dnswatch" }}{{ $on = index $machine "dnswatch" }}{{ end }}
+
+# ════════════════════════════════════════════════════════════════════════
+# DNSWATCH-CRON (User-Crontab) fuer ~/.local/bin/dnswatch
+# Resolver-Alarm per ntfy (Zustandswechsel, Hysterese). Aktiv nur auf Hosts mit
+# machines.<host>.dnswatch: true in .chezmoidata.yaml. Die Zeile traegt die Markierung
+# "# dnswatch-managed"; alles andere in der Crontab bleibt unberuehrt. Braucht `dig`
+# (Paket dnsutils / bind9-dnsutils). Siehe dns-dismail-auf-einmal-nicht-erreichbar/ (SECOND_BRAIN).
+# ════════════════════════════════════════════════════════════════════════
+
+if ! command -v crontab >/dev/null 2>&1; then
+  echo "dnswatch-cron: crontab nicht vorhanden (cron nicht installiert) - uebersprungen" >&2
+  exit 0
+fi
+
+MARK='# dnswatch-managed'
+CUR="$(crontab -l 2>/dev/null || true)"
+NEW="$(printf '%s\n' "$CUR" | grep -v -e "$MARK" || true)"
+
+{{ if $on -}}
+if ! command -v dig >/dev/null 2>&1; then
+  echo "dnswatch-cron: WARNUNG - dig fehlt (sudo apt install bind9-dnsutils), dnswatch laeuft sonst ins Leere" >&2
+fi
+LINE='*/5 * * * * {{ .chezmoi.homeDir }}/.local/bin/dnswatch '"$MARK"
+NEW="$(printf '%s\n%s\n' "$NEW" "$LINE")"
+{{- else -}}
+# Auf diesem Host ist dnswatch nicht vorgesehen: nur eine evtl. vorhandene Zeile entfernen.
+{{- end }}
+
+if [ "$NEW" != "$CUR" ]; then
+  mkdir -p "$HOME/.cache"
+  printf '%s\n' "$CUR" > "$HOME/.cache/crontab.bak.$(date +%s)"
+  printf '%s\n' "$NEW" | crontab -
+  echo "dnswatch-cron: Crontab aktualisiert (Sicherung in ~/.cache/crontab.bak.*)"
+fi

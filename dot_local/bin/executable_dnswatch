@@ -1,0 +1,106 @@
+#!/bin/bash
+# dnswatch - Zustandswechsel-Alarm fuer die eingetragenen DNS-Resolver (ENTWURF 05.11.2026).
+#
+# Hintergrund: dns-dismail-auf-einmal-nicht-erreichbar/ (24.10.2026): Ein Resolver antwortete auf
+# Ping, aber nicht auf UDP/TCP 53. Ping beweist bei DNS nichts, darum fragt dieses Skript wirklich
+# etwas ab. Es PRUEFT NUR UND MELDET; es stellt nichts um.
+#
+# Was geprueft wird (pro Resolver, der auf DIESEM Host eingetragen ist):
+#   UDP 53 und TCP 53: dig <NAME> @<server> +time=3 +tries=1  [+tcp]
+# Dazu eine Kontrollprobe gegen REF (Standard 1.1.1.1). Sie trennt "Resolver/Weg dorthin" von
+# "eigener Anschluss":  Resolver gestoert + REF ok  => Server oder Weg; beide gestoert => Uplink.
+#
+# Welche Resolver: DNSWATCH_SERVERS (Leerzeichen) oder automatisch aus /etc/resolv.conf; steht dort
+# nur der systemd-resolved-Stub 127.0.0.53, dann die Upstreams aus `resolvectl dns`. IPv6 wird
+# uebersprungen (nur IPv4-Adressen).
+#
+# Melden: nur bei ZUSTANDSWECHSEL, Stoerung erst nach FAILS aufeinanderfolgenden Fehlläufen
+# (Standard 2; bei Cron alle 5 Min = 5-10 Min), Rueckkehr sofort. Zustand je Server in STATE-Dateien.
+# Schlaegt curl fehl (Netz weg), bleibt der Zustand unveraendert und die Meldung kommt beim naechsten
+# Lauf nach - wie beim Akku-Alarm im heartbeat. Verlauf: CSV im STATE-Ordner.
+#
+# Schalter (Env): DNSWATCH_SERVERS, REF, NAME, FAILS, NTFY_URL, STATE, DNSWATCH_DRY=1 (statt curl nur
+# ausgeben, fuer Tests), DNSWATCH_FAKE="<server>=<klasse>" (Test: erzwingt Ergebnis, Klassen ok|udp|tcp|udp+tcp).
+HOST=$(hostname)
+NAME=${NAME:-3dcenter.de}
+REF=${REF:-1.1.1.1}
+FAILS=${FAILS:-2}
+NTFY_URL=${NTFY_URL:-https://ntfy.sh/harrys_test_channel}
+STATE=${STATE:-$HOME/.local/state/dnswatch}
+mkdir -p "$STATE" 2>/dev/null
+
+command -v dig >/dev/null 2>&1 || { echo "dnswatch: dig fehlt (Paket dnsutils/bind9-dnsutils)" >&2; exit 2; }
+
+ipv4s() { grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}'; }
+
+servers() {
+  if [ -n "${DNSWATCH_SERVERS:-}" ]; then echo $DNSWATCH_SERVERS; return; fi
+  local ns; ns=$(awk '/^nameserver/{print $2}' /etc/resolv.conf 2>/dev/null | ipv4s)
+  if [ "$ns" = "127.0.0.53" ] && command -v resolvectl >/dev/null 2>&1; then
+    local up; up=$(resolvectl dns 2>/dev/null | ipv4s | grep -v '^127\.' | sort -u)
+    [ -n "$up" ] && ns=$up
+  fi
+  echo $ns
+}
+
+probe() {  # $1 server, $2 leer|+tcp  -> 0 = echte Antwort (dig-Exitcode 0 UND eine Nicht-Kommentarzeile)
+  # Achtung: dig schreibt Fehler (";; communications error ...", ";; no servers could be reached")
+  # auf STDOUT, Exitcode 9. Ein nacktes `grep -q .` haette Timeouts als Antwort gewertet (Test 05.11.2026).
+  local out rc
+  out=$(dig "$NAME" @"$1" +time=3 +tries=1 $2 +short 2>/dev/null); rc=$?
+  [ $rc -eq 0 ] && printf '%s\n' "$out" | grep -qv '^;' && [ -n "$out" ]
+}
+
+classify() {  # $1 server -> ok | udp | tcp | udp+tcp
+  local f
+  for f in ${DNSWATCH_FAKE:-}; do
+    [ "${f%%=*}" = "$1" ] && { echo "${f#*=}"; return; }
+  done
+  local u=0 t=0
+  probe "$1" ""   || u=1
+  probe "$1" +tcp || t=1
+  if   [ $u = 0 ] && [ $t = 0 ]; then echo ok
+  elif [ $u = 1 ] && [ $t = 1 ]; then echo "udp+tcp"
+  elif [ $u = 1 ]; then echo udp
+  else echo tcp; fi
+}
+
+notify() {  # $1 Titel, $2 Text, $3 Prio, $4 Tags -> 0 bei Erfolg
+  if [ "${DNSWATCH_DRY:-0}" = 1 ]; then echo "[DRY ntfy] $1 | $2"; return 0; fi
+  curl -fsS -m 10 --connect-timeout 5 -H "Title: $1" -H "Priority: $3" -H "Tags: $4" \
+       -d "$2" "$NTFY_URL" >/dev/null 2>&1
+}
+
+REFCLASS=$(classify "$REF")
+LIST=$(servers)
+[ -n "$LIST" ] || { echo "dnswatch: keine Resolver gefunden" >&2; exit 3; }
+NOW=$(date +%s); TS=$(date -Is)
+
+for s in $LIST; do
+  [ "$s" = "$REF" ] && continue            # Kontrollprobe wird nicht als Resolver gemeldet
+  cls=$(classify "$s")
+  sf="$STATE/$s.zustand"; ff="$STATE/$s.fehler"; since="$STATE/$s.seit"
+  prev=$(cat "$sf" 2>/dev/null || echo ok)
+  fails=$(cat "$ff" 2>/dev/null || echo 0)
+  echo "$TS,$s,$cls,ref=$REFCLASS" >> "$STATE/verlauf.csv"
+
+  if [ "$cls" = ok ]; then
+    echo 0 > "$ff"
+    if [ "$prev" != ok ]; then
+      since_t=$(cat "$since" 2>/dev/null || echo "$NOW")
+      min=$(( (NOW - since_t) / 60 ))
+      if notify "$HOST DNS $s wieder ok" "Resolver $s antwortet wieder (UDP+TCP). Gestoert war er etwa ${min} Min ($prev)." default white_check_mark; then
+        echo ok > "$sf"; rm -f "$since"
+      fi
+    fi
+  else
+    fails=$(( fails + 1 )); echo "$fails" > "$ff"
+    [ -e "$since" ] || echo "$NOW" > "$since"
+    if [ "$fails" -ge "$FAILS" ] && [ "$prev" != "$cls" ]; then
+      if [ "$REFCLASS" = ok ]; then hint="Kontrolle $REF: ok -> Server oder Weg dorthin"; else hint="Kontrolle $REF: AUCH gestoert ($REFCLASS) -> eher eigener Anschluss"; fi
+      if notify "$HOST DNS $s gestoert ($cls)" "Resolver $s: $cls (Test $NAME, $fails Laeufe in Folge). $hint" high warning; then
+        echo "$cls" > "$sf"
+      fi
+    fi
+  fi
+done

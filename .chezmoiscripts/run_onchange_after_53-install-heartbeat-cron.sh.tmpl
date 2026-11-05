@@ -10,7 +10,7 @@ set -eufo pipefail
 # ════════════════════════════════════════════════════════════════════════
 # HEARTBEAT-CRON (User-Crontab) fuer ~/.local/bin/heartbeat
 # Minuetlicher Absturz-Forensik-Heartbeat. Aktiv nur auf Hosts mit
-# machines.<host>.heartbeat in .chezmoidata.yaml (Schluessel: top, alarm,
+# machines.<host>.heartbeat in .chezmoidata.yaml (Schluessel: top, dns, alarm,
 # hibernate, warn1, warn2, hib_at, log). Die Zeile traegt die Markierung "# heartbeat-managed"; sie und
 # die alte, von Hand angelegte x220-Zeile werden ersetzt, alles andere in der
 # Crontab bleibt unberuehrt. run_onchange: laeuft erneut, sobald sich die
@@ -29,7 +29,7 @@ NEW="$(printf '%s\n' "$CUR" | grep -v -e "$MARK" -e 'x220_heartbeat.sh' -e '^# A
 
 {{ if $hb -}}
 {{- $top := true }}{{ if hasKey $hb "top" }}{{ $top = index $hb "top" }}{{ end -}}
-LINE='* * * * * HB_TOP={{ if $top }}1{{ else }}0{{ end }}{{ if and (hasKey $hb "alarm") (index $hb "alarm") }} HB_ALARM=1{{ end }}{{ if and (hasKey $hb "hibernate") (index $hb "hibernate") }} HB_HIBERNATE=1{{ end }}{{ if hasKey $hb "warn1" }} WARN1={{ index $hb "warn1" }}{{ end }}{{ if hasKey $hb "warn2" }} WARN2={{ index $hb "warn2" }}{{ end }}{{ if hasKey $hb "hib_at" }} HIB_AT={{ index $hb "hib_at" }}{{ end }}{{ if hasKey $hb "log" }} LOG={{ .chezmoi.homeDir }}/{{ index $hb "log" }}{{ end }} {{ .chezmoi.homeDir }}/.local/bin/heartbeat '"$MARK"
+LINE='* * * * * HB_TOP={{ if $top }}1{{ else }}0{{ end }}{{ if and (hasKey $hb "dns") (index $hb "dns") }} HB_DNS=1{{ end }}{{ if and (hasKey $hb "alarm") (index $hb "alarm") }} HB_ALARM=1{{ end }}{{ if and (hasKey $hb "hibernate") (index $hb "hibernate") }} HB_HIBERNATE=1{{ end }}{{ if hasKey $hb "warn1" }} WARN1={{ index $hb "warn1" }}{{ end }}{{ if hasKey $hb "warn2" }} WARN2={{ index $hb "warn2" }}{{ end }}{{ if hasKey $hb "hib_at" }} HIB_AT={{ index $hb "hib_at" }}{{ end }}{{ if hasKey $hb "log" }} LOG={{ .chezmoi.homeDir }}/{{ index $hb "log" }}{{ end }} {{ .chezmoi.homeDir }}/.local/bin/heartbeat '"$MARK"
 NEW="$(printf '%s\n%s\n' "$NEW" "$LINE")"
 {{- else -}}
 # Auf diesem Host ist kein Heartbeat vorgesehen: nur eine evtl. vorhandene Zeile entfernen.

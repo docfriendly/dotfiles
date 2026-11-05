@@ -13,6 +13,7 @@
 # Schalter (Env, per Cron-Zeile gesetzt, siehe run_onchange_after_53-install-heartbeat-cron):
 #   HB_TOP=1       TOP per `top -b -n2` (1 s Wartezeit, ~63 ms CPU); 0 = Leicht-Modus (TOP=off)
 #   HB_ALARM=0     ntfy-Akku-/Netzteil-Alarm (nur x220; Meldungen tragen $HOST im Titel)
+#   HB_DNS=0       DNS-Sensor: Feld DNS=ok:<ms>|fail (Namensaufloesung ueber den System-Resolver, 2-s-Deckel)
 #   HB_HIBERNATE=0 Hibernate bei leerem Akku (braucht sudoers-Regel + Resume, nur x220)
 # Umbenannt 15.10.2026 von x220_heartbeat.sh (laeuft auf mehreren Hosts).
 #
@@ -121,12 +122,27 @@ DST=$(ps -eo stat=,comm= 2>/dev/null | awk '$1 ~ /^D/ {print $2}' | sort | uniq 
       | awk '{printf "%s%s*%s", s, $2, $1; s=","}')
 DST=${DST:-none}
 
+# DNS-Sensor (Stand 05.11.2026, HB_DNS=1): loest einen Namen ueber den SYSTEM-Resolver auf, harter
+# Deckel 2 s, damit ein toter Resolver den Minutentakt nicht aufhaelt. Feld DNS=ok:<ms>|fail|off.
+# Grenze: Hinter einem Cache (systemd-resolved-Stub) kann ein Treffer "ok" sein, obwohl der Upstream
+# tot ist; die gezielte Pruefung je Server (UDP/TCP) und die Meldung macht dnswatch.
+if [ "${HB_DNS:-0}" = 1 ]; then
+  _t0=$(date +%s%N)
+  if timeout 2 getent hosts "${HB_DNS_NAME:-3dcenter.de}" >/dev/null 2>&1; then
+    DNSF="ok:$(( ($(date +%s%N) - _t0) / 1000000 ))ms"
+  else
+    DNSF=fail
+  fi
+else
+  DNSF=off
+fi
+
 # Rotation: ueber 5 MB -> komprimiert wegsichern, Log leeren (Forensik-Historie bleibt als .gz).
 if [ -f "$LOG" ] && [ "$(stat -c %s "$LOG" 2>/dev/null || echo 0)" -gt 5242880 ]; then
   gzip -c "$LOG" > "$LOG.$(date +%Y%m%d-%H%M).gz" && : > "$LOG"
 fi
 
-echo "$TS AC=${AC} BAT=${BAT}% TEMP=${TEMP}C PKG=${PKG}C CORE=${C0}/${C1}C FAN=${FAN}RPM LOAD=${LOAD} TOP=${TOP} RUN/BLK=${RUNBLK} PSIio=${PSI_IO} PSIcpu=${PSI_CPU} D=${DST} VBAT=${VBAT}mV IBAT=${IBAT}mA HOST=${HOST}" >> "$LOG"
+echo "$TS AC=${AC} BAT=${BAT}% TEMP=${TEMP}C PKG=${PKG}C CORE=${C0}/${C1}C FAN=${FAN}RPM LOAD=${LOAD} TOP=${TOP} RUN/BLK=${RUNBLK} PSIio=${PSI_IO} PSIcpu=${PSI_CPU} D=${DST} VBAT=${VBAT}mV IBAT=${IBAT}mA DNS=${DNSF} HOST=${HOST}" >> "$LOG"
 
 [ "${HB_ALARM:-0}" = 1 ] || exit 0   # Alarme/Hibernate nur, wenn der Host es ausdruecklich will
 
