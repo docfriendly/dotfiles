@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Wird von tmux-resurrect als @resurrect-hook-post-restore-all aufgerufen.
+# 1. Die Sammel-Session Today verwerfen: resurrect stellt die dort verlinkten
+#    Fenster als EIGENE leere Kopien wieder her (die Originale kommen in ihren
+#    Heimat-Sessions zurueck). kill-session ist hier richtig, weil in der frisch
+#    restaurierten Today nur diese Kopien stecken, keine Links.
+# 2. claude --resume vortippen (nur in den echten Heimat-Fenstern, nicht in
+#    den Kopien, die eben verworfen wurden).
+# 3. Today frisch aus den Eingabezeiten aufbauen.
+SESS=Today
+if tmux has-session -t "=$SESS" 2>/dev/null; then
+  # Client nicht mit abhaengen: vorher in eine andere Session schicken
+  for c in $(tmux list-clients -F '#{client_name} #{session_name}' | awk -v s="$SESS" '$2 == s { print $1 }'); do
+    ziel=$(tmux list-sessions -F '#{session_name}' | grep -vx "$SESS" | head -n1)
+    [ -n "$ziel" ] && tmux switch-client -c "$c" -t "=$ziel"
+  done
+  tmux kill-session -t "=$SESS"
+fi
+"$HOME/.local/bin/claude-tmux-resurrect-resume"
+"$HOME/.local/bin/tmux-today" >/dev/null 2>&1 &
+exit 0
