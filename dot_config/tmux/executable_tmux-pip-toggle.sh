@@ -68,7 +68,13 @@ valid_target() {
 show_popup() {
   local target="$1" origin="$2"
   # Ausgangsfenster merken, damit Prefix+P im Popup (--unlink-popup) es loesen kann.
-  tmux set-option -g @pip_origin "$origin"
+  # Als Fenster-ID (@N), nicht als Session:Index: in Today sortiert tmux-today die
+  # Fenster bei jedem Prompt um, ein Index zeigte dann auf ein anderes Fenster. Die
+  # ID lebt nur, solange das Popup offen ist (unten wieder geloescht), kann also nicht
+  # veralten. @pip_target bleibt bewusst bei Namen (ueberlebt Ersetzen des Fensters).
+  local origin_id
+  origin_id="$(tmux display-message -p -t "$origin" '#{window_id}' 2>/dev/null)"
+  tmux set-option -g @pip_origin "${origin_id:-$origin}"
   tmux set-option -gu @pip_unlinked 2>/dev/null
   tmux new-session -d -s "$PIP_SESSION"
   tmux link-window -k -s "$target" -t "$PIP_SESSION:0"
