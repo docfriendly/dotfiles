@@ -138,9 +138,9 @@ set -g @resurrect-delete-backup-after '7'
 # noch sichtbarem altem Claude-Code-Fenstertitel automatisch den passenden
 # "claude --resume <id>"-Befehl eintippen, statt manuell durch die Resume-
 # Liste suchen zu muessen. Siehe Skript-Kommentar fuer Details/Verifikation.
-# tmux-resurrect-nachher verwirft vorher die wiederhergestellte Session Today
+# tmux-resurrect-nachher verwirft vorher die wiederhergestellte Session LATEST
 # (leere Kopien statt Links), ruft dann claude-tmux-resurrect-resume und baut
-# Today per tmux-today neu auf.
+# LATEST per tmux-today neu auf.
 set -g @resurrect-hook-post-restore-all '{{ .chezmoi.homeDir }}/.local/bin/tmux-resurrect-nachher'
 
 # Other examples:
@@ -210,17 +210,17 @@ set-hook -g client-attached 'run-shell "{{ .chezmoi.homeDir }}/.config/tmux/ipho
 # sonst bleibt die dynamisch aus dem Session-Namen berechnete Kasten-Breite im
 # Session-Knopf links auf dem Stand der zuvor aktiven Session stehen.
 set-hook -g client-session-changed 'run-shell "{{ .chezmoi.homeDir }}/.config/tmux/iphone-mode.sh"'
-# Beim Wechsel in die Sammel-Session "Today" deren Fenster neu aufbauen
+# Beim Wechsel in die Sammel-Session "LATEST" deren Fenster neu aufbauen
 # (zuletzt benutzte Fenster, siehe ~/.local/bin/tmux-today). Zweiter Hook-Eintrag
 # per -a, damit der iphone-mode-Hook oben bleibt.
-set-hook -ag client-session-changed 'if-shell -F "#{==:#{session_name},Today}" "run-shell -b {{ .chezmoi.homeDir }}/.local/bin/tmux-today"'
-# In Today heisst "Fenster schliessen": Markierung @today loeschen und nur die
+set-hook -ag client-session-changed 'if-shell -F "#{==:#{session_name},LATEST}" "run-shell -b {{ .chezmoi.homeDir }}/.local/bin/tmux-today"'
+# In LATEST heisst "Fenster schliessen": Markierung @today loeschen und nur die
 # Verlinkung loesen -- das Fenster bleibt in seiner Heimat-Session und kommt erst
 # bei der naechsten Eingabe dort zurueck. kill-window wuerde es auch dort killen.
 # Prefix+x ebenso, aber nur bei Ein-Pane-Fenstern (sonst waere kill-pane das Ende).
-# Ausserhalb von Today unveraendert (Standardbelegung mit Rueckfrage).
-bind & if-shell -F '#{==:#{session_name},Today}' 'set-option -wu @today ; unlink-window' 'confirm-before -p "kill-window #W? (y/n)" kill-window'
-bind x if-shell -F '#{&&:#{==:#{session_name},Today},#{==:#{window_panes},1}}' 'set-option -wu @today ; unlink-window' 'confirm-before -p "kill-pane #P? (y/n)" kill-pane'
+# Ausserhalb von LATEST unveraendert (Standardbelegung mit Rueckfrage).
+bind & if-shell -F '#{==:#{session_name},LATEST}' 'set-option -wu @today ; unlink-window' 'confirm-before -p "kill-window #W? (y/n)" kill-window'
+bind x if-shell -F '#{&&:#{==:#{session_name},LATEST},#{==:#{window_panes},1}}' 'set-option -wu @today ; unlink-window' 'confirm-before -p "kill-pane #P? (y/n)" kill-pane'
 # Ereignisprotokoll (~/.cache/tmux-today/ereignisse.log): wer/was hat ein Fenster, Pane
 # oder eine Session beendet bzw. aus einer Session geloest? tmux selbst protokolliert das
 # nicht (show-messages bleibt leer). Ausloeser war ein Fenster, das am 30.10.2026 ohne

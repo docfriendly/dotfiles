@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tmux-today -- haelt die Session "Today" aktuell: dort sind (per link-window)
+# tmux-today -- haelt die Session "LATEST" aktuell: dort sind (per link-window)
 # die Fenster verlinkt, in denen DU zuletzt etwas eingegeben hast (Tastatur/Maus),
 # neuestes ganz links. Die Fenster bleiben in ihrer Heimat-Session.
 #
@@ -7,7 +7,7 @@
 #   -n  hoechstens so viele Fenster (Standard 8)
 #   -h  nur Eingaben der letzten N Stunden (Standard 24)
 #   -a  auch Fenster ohne claude (Standard: nur Fenster, in denen claude laeuft)
-#   -s  Name der Sammel-Session (Standard Today)
+#   -s  Name der Sammel-Session (Standard LATEST)
 #   -w  danach in die Session wechseln
 #   Ausschluss: ~/.config/tmux/today-ausschluss, Zeilen SESSION oder SESSION:FENSTERNAME
 #   --record  (intern) Schreiber, der die Eingabezeiten mitprotokolliert
@@ -17,7 +17,7 @@
 # schreibt die Zeit dem Fenster gut, das der Client gerade anzeigt. Er startet
 # sich beim ersten Aufruf selbst und endet mit dem tmux-Server.
 #
-# ACHTUNG: In Today Fenster NIE mit kill-window schliessen -- das killt sie
+# ACHTUNG: In LATEST Fenster NIE mit kill-window schliessen -- das killt sie
 # auch in der Heimat-Session. Stattdessen unlink-window (Prefix & ist kill!).
 set -u
 
@@ -48,7 +48,7 @@ if [ "${1:-}" = "--record" ]; then
         if [ ! -e "$NURHOOK" ] && [ "${prevwin[$client]:-$id}" = "$id" ] && [ "$act" -gt "${zeit[$id]:-0}" ]; then
           zeit[$id]=$act
           geaendert=1
-          # Fenster fuer Today freigeben (Option gehoert zum Fenster, gilt in allen Sessions)
+          # Fenster fuer LATEST freigeben (Option gehoert zum Fenster, gilt in allen Sessions)
           tmux set-option -w -t "$id" @today 1 2>/dev/null
         fi
       fi
@@ -61,10 +61,10 @@ if [ "${1:-}" = "--record" ]; then
       done < "$DATEI"
       for id in "${!zeit[@]}"; do echo "$id ${zeit[$id]}"; done > "$DATEI.tmp" \
         && mv "$DATEI.tmp" "$DATEI"
-      # Today sofort nachziehen, wenn es sie gibt (sonst rueckt ein Fenster erst
+      # LATEST sofort nachziehen, wenn es sie gibt (sonst rueckt ein Fenster erst
       # beim naechsten Wechsel in die Session nach vorn). Unveraenderte Reihenfolge
       # ist ein No-op, die Auswahl bleibt beim aktuellen Fenster.
-      if tmux has-session -t "=Today" 2>/dev/null; then
+      if tmux has-session -t "=LATEST" 2>/dev/null; then
         "$0" >/dev/null 2>&1 &
       fi
     fi
@@ -78,6 +78,7 @@ fi
 # setzt der claude()-Wrapper, $TMUX_PANE ist im Hook gefiltert)
 if [ "${1:-}" = "--touch" ]; then
   pane=${2:-${CLAUDE_TMUX_PANE:-${TMUX_PANE:-}}}
+  echo "$(date '+%F %T') touch pane=${pane:-LEER} cwd=$PWD" >> "$CACHE/touch.log"
   [ -n "$pane" ] || exit 0
   id=$(tmux display -p -t "$pane" '#{window_id}' 2>/dev/null) || exit 0
   [ -n "$id" ] || exit 0
@@ -87,7 +88,7 @@ if [ "${1:-}" = "--touch" ]; then
       && mv "$DATEI.touch.$$" "$DATEI"
   ) 7>"$CACHE/datei.lock"
   tmux set-option -w -t "$id" @today 1 2>/dev/null
-  if tmux has-session -t "=Today" 2>/dev/null; then
+  if tmux has-session -t "=LATEST" 2>/dev/null; then
     setsid nohup "$0" >/dev/null 2>&1 &
   fi
   exit 0
@@ -97,7 +98,7 @@ fi
 MAX=8
 STUNDEN=24
 NUR_CLAUDE=1
-SESS=Today
+SESS=LATEST
 WECHSELN=0
 while getopts 'n:h:as:w' o; do
   case $o in
@@ -150,7 +151,7 @@ vorhanden_ids=$(tmux list-windows -a -F '#{window_id} #{session_name} #{window_n
   [ "$skip" = 1 ] || echo "$id"
 done | sort -u)
 # Nur Fenster mit gesetztem @today (setzt der Schreiber bei Eingabe, die Taste
-# Prefix+& in Today loescht es wieder -> Fenster verschwindet bis zur naechsten Eingabe)
+# Prefix+& in LATEST loescht es wieder -> Fenster verschwindet bis zur naechsten Eingabe)
 flag_ids=$(tmux list-windows -a -F '#{window_id} #{@today}' | awk '$2 == 1 { print $1 }' | sort -u)
 claude_ids=$(tmux list-panes -a -F '#{pane_current_command} #{window_id}' | awk '$1 == "claude" { print $2 }' | sort -u)
 
@@ -166,7 +167,7 @@ soll_ids=$(
   done < "$DATEI" | sort -rn | head -n "$MAX" | awk '{ print $2 }'
 )
 
-# Nichts tun, wenn Today schon genau so aussieht (verhindert Springen/Flackern)
+# Nichts tun, wenn LATEST schon genau so aussieht (verhindert Springen/Flackern)
 ist_ids=$(tmux list-windows -t "=$SESS" -F '#{window_id} #{window_name}' | awk '$2 != "heute" { print $1 }')
 if [ "$ist_ids" = "$soll_ids" ]; then
   [ "$WECHSELN" = 1 ] && tmux switch-client -t "=$SESS"
@@ -176,7 +177,7 @@ fi
 # Aktuelles Fenster merken: swap-window verschiebt sonst die Auswahl
 aktuell=$(tmux list-windows -t "=$SESS" -F '#{window_active} #{window_id}' | awk '$1 == 1 { print $2 }')
 
-# Veraltete Fenster aus Today loesen (nur Verlinkung, nie kill)
+# Veraltete Fenster aus LATEST loesen (nur Verlinkung, nie kill)
 tmux list-windows -t "=$SESS" -F '#{window_id} #{window_name}' | while read -r id name; do
   [ "$name" = heute ] && continue
   printf '%s\n' "$soll_ids" | grep -qx -- "$id" || tmux unlink-window -t "$SESS:$id" 2>/dev/null
