@@ -254,24 +254,28 @@ unset _zoom_sym _tab_w _name_trunc _marker_w _flags_w _num_area_w _num_center_m 
 # (#{session_windows} ist per-Session), deshalb per Bash gezählt und als
 # literale Zahl eingesetzt -- aktualisiert sich wie die Box-Breite erst
 # beim nächsten Attach/Session-Wechsel, nicht live bei jeder neuen Session.
-_sess_name="$(tmux display-message -p '#{session_name}')"
 _total_sessions="$(tmux list-sessions | wc -l)"
-_box_w=${#_sess_name}
-[ "${#_total_sessions}" -gt "$_box_w" ] && _box_w=${#_total_sessions}
-# Zentrierung der Zahl komplett in Bash statt über #{pN:...}: dessen
-# Inhalt muss ein bekannter Format-Variablenname oder ein verschachtelter
-# #{...}-Ausdruck sein, ein reines Literal wie unsere gezählte Zahl wird
-# sonst als nicht existierende Variable interpretiert und ergibt leer
-# (getestet 19.08.2026: #{p6:5} und #{p6:hello} liefern beide nur
-# Leerzeichen, #{p6:#{session_name}} funktioniert dagegen).
-_count_leftpad=$(( (_box_w - ${#_total_sessions}) / 2 ))
-_count_rightpad=$(( _box_w - ${#_total_sessions} - _count_leftpad ))
-_count_centered="$(printf '%*s%s%*s' "$_count_leftpad" '' "$_total_sessions" "$_count_rightpad" '')"
+# FLEXIBLE Kastenbreite, aber pro Client berechnet (06.11.2026): die Breite
+# steht NICHT als Literal in einer globalen Option (das riss früher die Zeilen
+# der anderen Clients auseinander), sondern tmux leitet sie beim Zeichnen aus
+# dem Session-Namen des jeweiligen Clients ab (#{n:...}). Zeile 1 und 2 nutzen
+# denselben Ausdruck -> immer gleich breit. Namen > 15 Zeichen werden gekappt.
+# Die Gesamtzahl (nur Ziffern-Literal) wird per #{R: ,n} zentriert.
+# n zählt Bytes (… = 3), daher Ellipse nicht mitzählen: Breite = min(n,15), Kappung
+# auf 14 Zeichen + … nur wenn länger als 15.
+_long='#{e|>:#{n:#{session_name}},15}'
+_name="#{?${_long},#{=14:session_name}…,#{session_name}}"
+_nw="#{?${_long},15,#{n:#{session_name}}}"
+_d=${#_total_sessions}
+_diff="#{e|-:${_nw},${_d}}"
+_lp="#{e|/:${_diff},2}"
+_count_centered="#{R: ,${_lp}}${_total_sessions}#{R: ,#{e|-:${_diff},${_lp}}}"
 # Klick/Tap auf den Kasten ruft per MouseDown1StatusLeft-Bindung
 # choose-session auf (siehe tmux.conf).
-tmux set -g status-left "#[fg=black,bg=colour179,bold]┌#{p${_box_w}:#{session_name}}┐#[default] "
+tmux set -g status-left-length 19
+tmux set -g status-left "#[fg=black,bg=colour179,bold]┌${_name}┐#[default] "
 tmux set -g @status-left-row2 "#[fg=black,bg=colour179,bold]└${_count_centered}┘#[default] "
-unset _sess_name _total_sessions _box_w _count_leftpad _count_rightpad _count_centered
+unset _total_sessions _long _name _nw _d _diff _lp _count_leftpad _count_rightpad _count_centered
 
 # Rechts (status-right): iPhone kriegt nur den W-Knopf (kein Platz für mehr,
 # Klick/Tap ruft per MouseDown1StatusRight choose-window auf). Laptop hat
