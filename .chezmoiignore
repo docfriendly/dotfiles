@@ -62,3 +62,6 @@ ulauncher-calc-patch
 {{- if not (and $vs (index $vs "vaultInclude")) }}
 Sync/vault/.stignore
 {{- end }}
+
+# x230-Sicherung der kitty-Einrichtung (manuell kopieren, siehe x230-kitty/README.md)
+x230-kitty

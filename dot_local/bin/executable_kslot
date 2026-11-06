@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# kslot – kitty-Theme-Slots belegen (Strg+Umschalt+F9..F12 = Slot 1..4)
+#   kslot -l              zeigt die Belegung
+#   kslot N "Name"        Theme direkt in Slot N legen (ohne Picker) und anwenden
+#   kslot N [M ...]       Picker starten, Ergebnis in Slot N (und M ...) legen
+#   kslot                 Picker nacheinander für alle vier Slots
+# Abbruch im Picker (q/Esc) lässt den Slot unverändert.
+set -u
+KD="$HOME/.config/kitty"
+TD="$KD/themes"
+CUR="$KD/current-theme.conf"
+CONF="$KD/kitty.conf"
+KITTEN="${KITTEN:-/home/linuxbrew/.linuxbrew/bin/kitten}"
+[ -x "$KITTEN" ] || KITTEN=$(command -v kitten) || { echo "kitten nicht gefunden" >&2; exit 1; }
+mkdir -p "$TD"
+
+taste() { echo "Strg+Umschalt+F$((8 + $1))"; }
+name_von() { sed -n 's/^## name: *//p' "$1" 2>/dev/null | head -1; }
+
+anwenden() {   # Slot N in der laufenden kitty-Instanz anzeigen
+    local sock
+    sock=$(ls /tmp/kitty-remote-control-* 2>/dev/null | head -1)
+    [ -n "$sock" ] || { echo "  (kein kitty-Socket – Slot gespeichert, aber nicht angewendet)"; return 0; }
+    "$KITTEN" @ --to "unix:$sock" set-colors -a -c "$TD/slot$1.conf" || echo "  (anwenden fehlgeschlagen)"
+}
+
+pruefe_slot() {
+    case "$1" in 1|2|3|4) ;; *) echo "Slot muss 1-4 sein, nicht '$1'" >&2; exit 2 ;; esac
+}
+
+if [ "${1:-}" = "-l" ]; then
+    for n in 1 2 3 4; do
+        f="$TD/slot$n.conf"
+        printf 'Slot %s (%s): %s\n' "$n" "$(taste $n)" "$([ -f "$f" ] && { name_von "$f"; } || echo '— leer —')"
+    done
+    exit 0
+fi
+
+# Direktmodus: kslot N "Name"
+if [ $# -eq 2 ] && ! [[ "$2" =~ ^[1-4]$ ]]; then
+    pruefe_slot "$1"
+    tmp=$(mktemp)
+    if "$KITTEN" themes --dump-theme "$2" > "$tmp" 2>&1 && grep -q '^background' "$tmp"; then
+        mv "$tmp" "$TD/slot$1.conf"
+        echo "Slot $1 ($(taste "$1")): $(name_von "$TD/slot$1.conf")"
+        anwenden "$1"
+    else
+        echo "Theme '$2' nicht gefunden:" >&2; head -3 "$tmp" >&2; rm -f "$tmp"; exit 1
+    fi
+    exit 0
+fi
+
+# Picker-Modus
+if [ -n "${TMUX:-}" ]; then
+    echo "Achtung: in tmux reagiert der Picker oft nicht auf / und Enter." >&2
+    echo "Besser in einem kitty-Fenster ohne tmux starten." >&2
+fi
+slots=("$@"); [ ${#slots[@]} -eq 0 ] && slots=(1 2 3 4)
+for n in "${slots[@]}"; do pruefe_slot "$n"; done
+
+for n in "${slots[@]}"; do
+    echo "== Slot $n ($(taste "$n")), jetzt: $(name_von "$TD/slot$n.conf") =="
+    cp -p "$CUR" "$CUR.kslot-bak" 2>/dev/null; cp -p "$CONF" "$CONF.kslot-bak"
+    vorher=$(cksum < "$CUR" 2>/dev/null)
+    "$KITTEN" themes --reload-in=none
+    nachher=$(cksum < "$CUR" 2>/dev/null)
+    if [ "$vorher" != "$nachher" ]; then
+        cp "$CUR" "$TD/slot$n.conf"
+        echo "Slot $n belegt: $(name_von "$TD/slot$n.conf")"
+        anwenden "$n"
+    else
+        echo "Slot $n unverändert."
+    fi
+    # Starttheme und kitty.conf wie vorher
+    [ -f "$CUR.kslot-bak" ] && mv "$CUR.kslot-bak" "$CUR"
+    if ! cmp -s "$CONF" "$CONF.kslot-bak"; then cp "$CONF.kslot-bak" "$CONF"; echo "(kitty.conf zurückgesetzt)"; fi
+    rm -f "$CONF.kslot-bak"
+done
