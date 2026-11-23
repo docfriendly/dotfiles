@@ -4,6 +4,9 @@ machines:
       top: true
       alarm: true
       hibernate: true
+      disk: true # ntfy-Fuellstand-Alarm fuer / (23.11.2026, nach 99 %-Vorfall)
+      disk_warn1: 80
+      disk_warn2: 90
       # Akku-Schwellen (%), 04.11.2026 bewusst so festgelegt (kein Test): Gauge faellt unter ~22 % aus
       # (Vorfall 7: 21 -> 6 % in 38 s, Halt <2 min nach "21 %"; Hibernate-Lauf 04.11. sauber), daher frueh
       warn1: 45 # ntfy Stufe 1 (high)
@@ -29,6 +32,7 @@ machines:
   x230:
     heartbeat:
       top: true
+      disk: true # Fuellstand-Alarm, 23.11.2026
     syncthing: # siehe x220
       autostart: true
       localDiscovery: true
@@ -45,6 +49,7 @@ machines:
     heartbeat:
       top: true
       dns: true # DNS-Sensor im Heartbeat (Feld DNS=), 05.11.2026
+      disk: true # Fuellstand-Alarm, 23.11.2026
     dnswatch: true # Resolver-Alarm per ntfy, Cron alle 5 Min (run_onchange_after_54)
     syncthing: # siehe x220
       autostart: true

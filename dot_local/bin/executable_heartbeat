@@ -15,6 +15,8 @@
 #   HB_ALARM=0     ntfy-Akku-/Netzteil-Alarm (nur x220; Meldungen tragen $HOST im Titel)
 #   HB_DNS=0       DNS-Sensor: Feld DNS=ok:<ms>|fail (Namensaufloesung ueber den System-Resolver, 2-s-Deckel)
 #   HB_HIBERNATE=0 Hibernate bei leerem Akku (braucht sudoers-Regel + Resume, nur x220)
+#   HB_DISK=0      ntfy-Fuellstand-Alarm fuer / (DISK_WARN1=80 high, DISK_WARN2=90 urgent, Entwarnung
+#                  2 Punkte unter Stufe 1); unabhaengig von HB_ALARM. Feld HDD=<Prozent> steht immer im Log.
 # Umbenannt 15.10.2026 von x220_heartbeat.sh (laeuft auf mehreren Hosts).
 #
 # Hintergrund: Vorfall am 2026-09-03 ~14:15 war ein stiller thermischer Hard-Lock
@@ -122,6 +124,9 @@ DST=$(ps -eo stat=,comm= 2>/dev/null | awk '$1 ~ /^D/ {print $2}' | sort | uniq 
       | awk '{printf "%s%s*%s", s, $2, $1; s=","}')
 DST=${DST:-none}
 
+# Fuellstand von / in Prozent (Feld HDD=, immer; billig). Alarm siehe HB_DISK weiter unten.
+HDD=$(df --output=pcent / 2>/dev/null | tail -n1 | tr -dc '0-9'); HDD=${HDD:-?}
+
 # DNS-Sensor (Stand 05.11.2026, HB_DNS=1): loest einen Namen ueber den SYSTEM-Resolver auf, harter
 # Deckel 2 s, damit ein toter Resolver den Minutentakt nicht aufhaelt. Feld DNS=ok:<ms>|fail|off.
 # Grenze: Hinter einem Cache (systemd-resolved-Stub) kann ein Treffer "ok" sein, obwohl der Upstream
@@ -142,7 +147,44 @@ if [ -f "$LOG" ] && [ "$(stat -c %s "$LOG" 2>/dev/null || echo 0)" -gt 5242880 ]
   gzip -c "$LOG" > "$LOG.$(date +%Y%m%d-%H%M).gz" && : > "$LOG"
 fi
 
-echo "$TS AC=${AC} BAT=${BAT}% TEMP=${TEMP}C PKG=${PKG}C CORE=${C0}/${C1}C FAN=${FAN}RPM LOAD=${LOAD} TOP=${TOP} RUN/BLK=${RUNBLK} PSIio=${PSI_IO} PSIcpu=${PSI_CPU} D=${DST} VBAT=${VBAT}mV IBAT=${IBAT}mA DNS=${DNSF} HOST=${HOST}" >> "$LOG"
+echo "$TS AC=${AC} BAT=${BAT}% TEMP=${TEMP}C PKG=${PKG}C CORE=${C0}/${C1}C FAN=${FAN}RPM LOAD=${LOAD} TOP=${TOP} RUN/BLK=${RUNBLK} PSIio=${PSI_IO} PSIcpu=${PSI_CPU} D=${DST} VBAT=${VBAT}mV IBAT=${IBAT}mA DNS=${DNSF} HDD=${HDD}% HOST=${HOST}" >> "$LOG"
+
+# --- Fuellstand-Alarm fuer / per ntfy (HB_DISK=1; Stand 23.11.2026, Anlass: x220 bei 99 %) ---
+# Stufe 1 >= DISK_WARN1 (80 %, high), Stufe 2 >= DISK_WARN2 (90 %, urgent); je Stufe genau einmal.
+# Entwarnung (Prio low), wenn der Stand wieder unter DISK_WARN1 - 2 faellt. Zustand in STATE_D;
+# schlaegt curl fehl, bleibt die Stufe stehen und die naechste Minute versucht es erneut.
+# TEST_HDD/NTFY_URL/STATE_D sind nur fuer Tests ueberschreibbar. Laeuft VOR dem HB_ALARM-Exit.
+if [ "${HB_DISK:-0}" = 1 ]; then
+  NTFY_URL=${NTFY_URL:-https://ntfy.sh/harrys_test_channel}
+  DW1=${DISK_WARN1:-80}; DW2=${DISK_WARN2:-90}
+  STATE_D=${STATE_D:-$HOME/.cache/heartbeat-disk-alarm.state}
+  D_PCT=${TEST_HDD:-$HDD}
+  if [[ "$D_PCT" =~ ^[0-9]+$ ]]; then
+    D_FREE=$(df -h --output=avail / 2>/dev/null | tail -n1 | tr -d ' ')
+    DLEVEL=-1
+    if   [ "$D_PCT" -ge "$DW2" ]; then DLEVEL=2
+    elif [ "$D_PCT" -ge "$DW1" ]; then DLEVEL=1
+    elif [ "$D_PCT" -lt $(( DW1 - 2 )) ]; then DLEVEL=0
+    fi                                   # dazwischen: Stand halten (Hysterese)
+    DPREV=$(r "$STATE_D"); DPREV=${DPREV:-0}
+    if [ "$DLEVEL" -gt "$DPREV" ]; then
+      if [ "$DLEVEL" = 2 ]; then DPRIO=urgent; DTAGS=skull; else DPRIO=high; DTAGS=floppy_disk; fi
+      if curl -fsS -m 10 --connect-timeout 5 -H "Title: $HOST Platte ${D_PCT}%" \
+           -H "Priority: $DPRIO" -H "Tags: $DTAGS" \
+           -d "/ bei ${D_PCT} %, ${D_FREE} frei (Stufe ${DLEVEL})" "$NTFY_URL" >/dev/null 2>&1
+      then mkdir -p "$(dirname "$STATE_D")"; echo "$DLEVEL" > "$STATE_D"; fi
+    elif [ "$DLEVEL" -ge 0 ] && [ "$DLEVEL" -lt "$DPREV" ]; then
+      if [ "$DLEVEL" = 0 ]; then
+        curl -fsS -m 10 --connect-timeout 5 -H "Title: $HOST Platte ${D_PCT}%" \
+             -H "Priority: low" -H "Tags: white_check_mark" \
+             -d "Entwarnung: / bei ${D_PCT} %, ${D_FREE} frei" "$NTFY_URL" >/dev/null 2>&1 \
+          && { mkdir -p "$(dirname "$STATE_D")"; echo 0 > "$STATE_D"; }
+      else
+        mkdir -p "$(dirname "$STATE_D")"; echo "$DLEVEL" > "$STATE_D"   # 2 -> 1 ohne Meldung
+      fi
+    fi
+  fi
+fi
 
 [ "${HB_ALARM:-0}" = 1 ] || exit 0   # Alarme/Hibernate nur, wenn der Host es ausdruecklich will
 
