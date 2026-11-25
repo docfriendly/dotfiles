@@ -19,14 +19,15 @@ Danach dieser eine Befehl: installiert chezmoi selbst (Standalone-Binary,
 **keine** Homebrew-Abhängigkeit), klont dieses Repo und wendet es sofort an:
 
 ```bash
-cd ~ && sh -c "$(curl -fsLS get.chezmoi.io)" -- init --apply docfriendly
+sh -c "$(curl -fsLS get.chezmoi.io)" -- -b ~/.local/bin init --apply docfriendly
 ```
 
 Zwei Stolpersteine, beide auf ihht aufgefallen:
 
-- **`cd ~` ist nötig:** Der Installer legt `./bin/chezmoi` im *aktuellen*
-  Verzeichnis an. In `/home` o. ä. scheitert er mit
-  `install: cannot change permissions of 'bin'`.
+- **`-b ~/.local/bin` ist wichtig:** Ohne `-b` legt der Installer
+  `./bin/chezmoi` im *aktuellen* Verzeichnis an. In `/home` o. ä. scheitert er
+  mit `install: cannot change permissions of 'bin'`, und in `~/bin` liegt das
+  Binary danach nicht im `PATH` (die `.bashrc` ergänzt nur `~/.local/bin`).
 - **Echte Login-Shell des Ziel-Users:** Nach `su harry` (ohne `-`) bleibt
   `$HOME` beim alten User, chezmoi bricht dann mit
   `open /home/<alter-user>/.config/chezmoi: permission denied` ab oder
@@ -53,7 +54,7 @@ Wer den Verlauf mitschneiden will (Fehlersuche, Dokumentation), startet den
 Einzeiler unter `script`; das protokolliert die komplette Terminalausgabe:
 
 ```bash
-cd ~ && script -q -c 'sh -c "$(curl -fsLS get.chezmoi.io)" -- init --apply docfriendly' \
+script -q -c 'sh -c "$(curl -fsLS get.chezmoi.io)" -- -b ~/.local/bin init --apply docfriendly' \
   ~/bootstrap-$(hostname)-$(date +%F).log
 ```
 
@@ -139,8 +140,9 @@ Das löst automatisch die komplette Kette aus:
     Scripte aus dem Syncthing-Vault nach `~/.local/bin`, siehe selbiger
     Abschnitt
 
-Chezmoi selbst landet dabei in `~/.local/bin/chezmoi` – dieser Pfad ist
-bereits am Ende der `.bashrc` in `PATH` eingetragen.
+Chezmoi selbst landet dank `-b ~/.local/bin` in `~/.local/bin/chezmoi` – dieser
+Pfad ist bereits am Ende der `.bashrc` in `PATH` eingetragen. Ohne `-b` läge es
+in `./bin/` und wäre nach dem Bootstrap nicht auffindbar.
 
 Falls auf der Maschine schon Homebrew existiert, geht's alternativ auch mit
 `brew install chezmoi && chezmoi init --apply docfriendly`.
