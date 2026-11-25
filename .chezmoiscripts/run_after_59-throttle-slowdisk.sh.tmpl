@@ -1,0 +1,64 @@
+#!/bin/bash
+set -eufo pipefail
+
+{{- $machine := index .machines .chezmoi.hostname }}
+{{- $on := false }}{{ if and $machine (hasKey $machine "slowDisk") }}{{ $on = index $machine "slowDisk" }}{{ end }}
+{{ if and (ne .chezmoi.os "darwin") $on -}}
+{{ template "softstep.sh" . }}
+WARN_SRC="59-slowdisk"
+
+# ══════════════════════════════════════════════════════════════════
+# ALTE HARDWARE MIT ROTIERENDER PLATTE: Timeshift drosseln + BFQ
+# Opt-in per machines.<host>.slowDisk: true in .chezmoidata.yaml (heute ihht,
+# Core 2). Hintergrund: stündliches Timeshift (rsync) machte den Rechner im
+# Gebrauch zäh; Details in CLI-KONSOLENKOMMANDOS-NACHSCHLAGEWERK/ioscheduler.md.
+#
+# 1. /etc/cron.d/timeshift-hourly: Aufruf mit "nice -n 19 ionice -c3" davor
+#    (Paketdatei, ein Timeshift-Update kann sie zurücksetzen, daher prüft
+#    dieses Skript bei JEDEM Apply, ohne Stempel, und setzt es nur bei Bedarf).
+# 2. BFQ dauerhaft: Modul beim Boot + udev-Regel nur für rotierende Platten
+#    (ionice -c3 wirkt voll nur mit BFQ, mq-deadline wertet es kaum aus).
+# 3. Hinweis (einmalig im Apply-Abschluss): Timeshift-Zeitplan in der GUI
+#    ausdünnen, das Skript fasst timeshift.json nicht an.
+# Auf Hosts ohne das Flag rendert dieses Skript leer.
+# ══════════════════════════════════════════════════════════════════
+
+CRON=/etc/cron.d/timeshift-hourly
+MODCONF=/etc/modules-load.d/bfq.conf
+UDEVRULE=/etc/udev/rules.d/60-ioschedulers.rules
+RULE='ACTION=="add|change", KERNEL=="sd[a-z]", ATTR{queue/rotational}=="1", ATTR{queue/scheduler}="bfq"'
+
+# --- 1. Cron-Drossel ---------------------------------------------------
+if [ ! -f "$CRON" ]; then
+  warn "$CRON fehlt (Timeshift nicht installiert?). Nach der Installation 'chezmoi apply' erneut ausführen."
+elif grep -q 'ionice' "$CRON"; then
+  :  # schon gedrosselt
+else
+  if sudo sed -i 's#\([^ ]*timeshift --check\)#nice -n 19 ionice -c3 \1#' "$CRON" && grep -q 'ionice' "$CRON"; then
+    echo "==> $CRON: Aufruf mit nice/ionice gedrosselt."
+  else
+    warn "$CRON enthält keinen erkennbaren 'timeshift --check'-Aufruf, bitte von Hand ansehen."
+  fi
+fi
+
+# --- 2. BFQ dauerhaft --------------------------------------------------
+changed=0
+if [ "$(cat "$MODCONF" 2>/dev/null || true)" != "bfq" ]; then
+  echo bfq | sudo tee "$MODCONF" >/dev/null && changed=1
+fi
+if [ "$(cat "$UDEVRULE" 2>/dev/null || true)" != "$RULE" ]; then
+  printf '%s\n' "$RULE" | sudo tee "$UDEVRULE" >/dev/null && changed=1
+fi
+if [ "$changed" = 1 ]; then
+  sudo modprobe bfq || warn "modprobe bfq fehlgeschlagen (Kernel ohne BFQ-Modul?)"
+  sudo udevadm control --reload || true
+  sudo udevadm trigger --subsystem-match=block --action=change || true
+  echo "==> BFQ eingerichtet. Prüfen: cat /sys/block/sda/queue/scheduler  (aktiv = [bfq])"
+fi
+
+# --- 3. Hinweis einmalig ----------------------------------------------
+if ! stamp_ok 59-slowdisk-note v1; then
+  note "[59-slowdisk] Timeshift-Zeitplan auf diesem Host noch von Hand ausdünnen (GUI): Boot/stündlich/täglich aus, wöchentlich 2, monatlich 1. Cron-Drossel und BFQ sind bereits gesetzt."
+  stamp_set 59-slowdisk-note v1
+fi
+{{- end }}

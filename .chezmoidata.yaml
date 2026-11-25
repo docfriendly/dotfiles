@@ -73,6 +73,7 @@ machines:
       relays: false
       nat: false
     wireguard: true # Tunnel als NM-Profil mit autoconnect, siehe run_after_47-configure-wireguard-nm-profile.sh.tmpl (README: Entscheidung 16.10.2026)
+    slowDisk: true # rotierende Platte + Core 2: Timeshift-Cron mit nice/ionice, BFQ dauerhaft, Hinweis zum Zeitplan; run_after_59-throttle-slowdisk (25.11.2026)
     tmux:
       statusBg: "colour141 #flieder"
       # Generischer Default (oeffentlicher Mirror!) - echte Ziele stehen NICHT
