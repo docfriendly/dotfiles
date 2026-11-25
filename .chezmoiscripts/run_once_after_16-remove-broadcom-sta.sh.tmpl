@@ -1,0 +1,52 @@
+#!/bin/bash
+set -eufo pipefail
+
+{{ if ne .chezmoi.os "darwin" -}}
+# ══════════════════════════════════════════════════════════════════
+# broadcom-sta-dkms ENTFERNEN, wenn keine Broadcom-WLAN-Karte steckt
+# (nur Linux mit apt). Die MX-Standardinstallation bringt das Paket
+# mit; das Modul `wl` wird auch ohne passende Hardware geladen und
+# taintet den Kernel (tainted = 12801), löst beim Laden eine harmlose
+# `WARNING: Unpatched return thunk in use` aus und baut bei jedem
+# Kernel-Update per DKMS neu. Fund 25.11.2026, siehe
+# chezmoi-bootstrap/CHECKLISTE.md Punkt 8.
+#
+# Sicherheitsnetz: Im Zweifel BEHALTEN. Entfernt wird nur, wenn
+#   - lspci vorhanden ist UND keine Broadcom-Netzwerkkarte (14e4,
+#     Klasse 0280) zeigt UND
+#   - kein USB-Gerät mit "Broadcom" und "wireless/wlan/802.11" auftaucht.
+# Das Taint-Flag verschwindet erst beim nächsten Boot, `modprobe -r wl`
+# entlädt das Modul nur sofort.
+# ══════════════════════════════════════════════════════════════════
+
+if ! command -v apt-get >/dev/null 2>&1; then
+  echo "==> Kein apt-get gefunden, überspringe broadcom-sta-dkms-Prüfung."
+  exit 0
+fi
+
+# Nur bei Status "install ok installed" (dpkg -s liefert auch für "rc" 0).
+if ! dpkg-query -W -f='${Status}' broadcom-sta-dkms 2>/dev/null | grep -q 'install ok installed'; then
+  echo "==> broadcom-sta-dkms nicht installiert, überspringe."
+  exit 0
+fi
+
+if ! command -v lspci >/dev/null 2>&1; then
+  echo "==> lspci fehlt (Paket pciutils): kann Broadcom-Karte nicht ausschließen, behalte broadcom-sta-dkms."
+  exit 0
+fi
+
+if lspci -nn | grep -i -E 'network controller|wireless|802\.11' | grep -q -i -E '\[14e4:|broadcom'; then
+  echo "==> Broadcom-WLAN-Karte gefunden, behalte broadcom-sta-dkms."
+  exit 0
+fi
+
+if command -v lsusb >/dev/null 2>&1 \
+   && lsusb | grep -i broadcom | grep -q -i -E 'wireless|wlan|802\.11'; then
+  echo "==> Broadcom-USB-WLAN-Gerät gefunden, behalte broadcom-sta-dkms."
+  exit 0
+fi
+
+echo "==> Keine Broadcom-WLAN-Karte: entferne broadcom-sta-dkms (Modul wl, Kernel-Taint)."
+sudo apt-get purge -y broadcom-sta-dkms
+echo "    Hinweis: 'wl' bleibt bis zum nächsten Boot geladen (tainted bleibt bis dahin)."
+{{ end -}}
