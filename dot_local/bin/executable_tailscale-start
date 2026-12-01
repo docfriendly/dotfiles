@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# Laeuft seit 10.11.2026 auf dem x230 (von Hand nach /usr/local/sbin kopiert). Stand 01.12.2026: LAN-Ausnahmeregel
+# ergaenzt, nur "bash -n" und Attrappen-Test der Regelwahl, Vollmodus und Neustart noch nicht mit der neuen Fassung geprueft.
+# Startet tailscaled (sysvinit, kein Init-Skript im Paket) und sorgt dafuer, dass
+# Tailnet-Adressen auch bei aktivem wg-quick-Full-Tunnel ueber tailscale0 laufen.
+#
+#   tailscale-start        tailscaled starten (falls noetig) + Regel + Routenpruefung (Boot: @reboot)
+#   tailscale-start rule   nur die Regel sicherstellen, still wenn alles ok (Cron jede Minute)
+#
+# WARUM "rule"? wg-quick traegt seine Regeln OHNE Nummer ein (Quelle wg-quick, add_default: "ip rule add not
+# fwmark 51820 table 51820" und "ip rule add table main suppress_prefixlength 0"); der Kernel vergibt dann
+# "kleinste vorhandene Nummer - 1". Kommt wg-quick NACH unserer Regel, liegt es also immer davor
+# (Befund x230 nach Neustart 10.11.2026: unsere 50, wg-quick 48/49). Reihenfolge ist Einfuegereihenfolge,
+# daher: Regel ganz nach vorn schieben, sobald sie es nicht mehr ist.
+#
+# Einbau (Entscheidung 10.11.2026): im WireGuard-Profil, [Interface]-Block, ohne Cron:
+#   PostUp = /usr/local/sbin/tailscale-start rule
+# wg-quick fuehrt PostUp als LETZTES aus (nach Adressen, Routen und Regeln, cmd_up), danach liegt unsere
+# Regel vorn. Boot (tailscaled starten): root-crontab  @reboot /usr/local/sbin/tailscale-start >>/var/log/tailscale-start.log 2>&1
+# Notbehelf ohne Profil-Aenderung: Cron jede Minute mit "rule" (bis 1 Min Luecke nach jedem wg-quick up).
+# chezmoi (Plan): dot_local/bin/executable_tailscale-start; x230 ist noch nicht chezmoi-verwaltet.
+#
+# LAN-Ausnahmeregel (Entwurf 01.12.2026, SECOND_BRAIN/tailscale-accept-routes-lan-konflikt/):
+# Mit "accept-routes" legt Tailscale die vom Subnetz-Router beworbene Route in Tabelle 52, und "from all lookup 52"
+# (5270) steht VOR "lookup main". Sitzt der Rechner selbst in diesem Netz, ginge der LAN-Verkehr sonst durch den Tunnel.
+# Abhilfe: eine Regel VOR Tailscales Regeln, die in main nachsieht und die Default-Route ausblendet:
+#   ip rule add pref 5200 lookup main suppress_prefixlength 0
+# Es zaehlen also nur spezifische Routen in main (direkt angeschlossene Netze); im Fremdnetz gibt es dort keine
+# Route fuer das Homelab, die Suche faellt auf Tabelle 52 durch. Bewusst OHNE "to <Netz>": keine Netzadressen im
+# oeffentlichen Repo, kein Wettlauf mit dem Start von Tailscale (Tabelle 52 ist beim Boot noch leer).
+# Gleiche Technik wie wg-quicks "lookup main suppress_prefixlength 0".
+set -u
+# Cron setzt nur PATH=/usr/bin:/bin; tailscaled liegt in /sbin bzw. /usr/sbin
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+STATE=/var/lib/tailscale/tailscaled.state
+SOCK=/run/tailscale/tailscaled.sock
+PORT=41641
+LOG=/var/log/tailscaled.log
+PROBE=${TS_PROBE:-100.64.0.1}   # Tailnet-Adresse zum Testen (die VM)
+WAIT=${TS_WAIT:-90}             # beim Boot kann das Netz (WLAN) spaet kommen; nur Wartezeit fuer die Warnung,
+                                # die Regel ist dann schon gesetzt und tailscaled verbindet sich selbst
+SEL='to 100.64.0.0/10 lookup 52'
+LAN_PREF=5200                   # feste Nummer der LAN-Ausnahmeregel, bleibt vor Tailscales 5209 bis 5270
+
+[ "$(id -u)" = 0 ] || { echo "bitte als root (sudo)" >&2; exit 1; }
+
+# kleinste Regelnummer ausser local (0) und der LAN-Ausnahmeregel bzw. Nummer unserer Regel; Zeilenform "48:\tfrom all ..."
+first_pref() { ip rule | awk -F: -v lp="$LAN_PREF" '$1+0>0 && $1+0!=lp {print $1+0; exit}'; }
+mine_pref()  { ip rule | awk -F: -v s="$SEL" 'index($0,s) {print $1+0; exit}'; }
+
+ensure_rule() {   # still, wenn schon ganz vorn; sonst loeschen und davor neu setzen
+  local first mine new
+  first=$(first_pref); mine=$(mine_pref)
+  [ -n "$mine" ] && [ "$mine" = "$first" ] && return 0
+  if [ -n "$mine" ]; then ip rule del $SEL pref "$mine" 2>/dev/null; first=$(first_pref); fi
+  if [ -z "$first" ]; then new=50; else new=$(( first - 1 )); fi
+  [ "$new" -ge 1 ] || { echo "$(date -Is) FEHLER: kein freier Platz vor Regel $first" >&2; return 1; }
+  ip rule add $SEL pref "$new" && echo "$(date -Is) Regel gesetzt (pref $new, vorher ${mine:-keine}, davor $first)"
+}
+
+ensure_lan_rule() {   # still, wenn schon da
+  ip rule | awk -F: -v lp="$LAN_PREF" '$1+0==lp' | grep -q 'suppress_prefixlength 0' && return 0
+  ip rule add pref "$LAN_PREF" lookup main suppress_prefixlength 0 \
+    && echo "$(date -Is) LAN-Ausnahmeregel gesetzt (pref $LAN_PREF)"
+}
+
+if [ "${1:-}" = rule ]; then ensure_rule; rc=$?; ensure_lan_rule || rc=1; exit $rc; fi
+
+install -d -m 0700 /var/lib/tailscale
+install -d -m 0755 /run/tailscale
+
+if pgrep -x tailscaled >/dev/null; then
+  echo "tailscaled laeuft schon"
+else
+  setsid nohup tailscaled --state="$STATE" --socket="$SOCK" --port="$PORT" >>"$LOG" 2>&1 </dev/null &
+  echo "tailscaled gestartet"
+fi
+
+# auf den Socket warten (max. 15 s)
+for _ in $(seq 1 15); do [ -S "$SOCK" ] && break; sleep 1; done
+[ -S "$SOCK" ] || { echo "WARNUNG: Socket $SOCK fehlt (Log: $LOG)" >&2; exit 1; }
+
+ensure_rule
+ensure_lan_rule
+
+# Eigentlicher Test: Route muss auf tailscale0 zeigen (Tailnet kann noch hochfahren, kurz warten)
+for _ in $(seq 1 $((WAIT / 3))); do
+  r=$(ip route get "$PROBE" 2>&1)
+  case "$r" in *"dev tailscale0"*) echo "OK: $PROBE geht ueber tailscale0"; exit 0 ;; esac
+  sleep 3
+done
+echo "WARNUNG: $PROBE geht NICHT ueber tailscale0: $r" >&2
+exit 1
