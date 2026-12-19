@@ -7,7 +7,7 @@
 # damit die bestehende BERICHT-Auswertung weiter passt; die Thermik-Felder
 # (PKG/CORE/FAN/LOAD/TOP) haengen hinten dran.
 # Stand 15.10.2026: TOP = Top-3 nach MOMENTAN-CPU (top -b -n2), dazu RUN/BLK (procs_running/
-# blocked), PSIio/PSIcpu (/proc/pressure, avg10), D= (Prozesse im D-State); Log rotiert ab
+# blocked), PSIio/PSIcpu/PSImem (/proc/pressure, some avg10), D= (Prozesse im D-State); Log rotiert ab
 # 5 MB nach <LOG>.<Datum>.gz. Kosten ~190 ms CPU/min auf dem x220 (nur dort gemessen).
 # Auswertung der Spitzen: lastspitzen_analyse.py im Forensik-Ordner (separat, nur lesend).
 # Schalter (Env, per Cron-Zeile gesetzt, siehe run_onchange_after_53-install-heartbeat-cron):
@@ -123,6 +123,7 @@ fi
 RUNBLK=$(awk '/^procs_running/{r=$2-1} /^procs_blocked/{b=$2} END{printf "%s/%s", r, b}' /proc/stat 2>/dev/null)  # r-1: ohne diesen awk
 PSI_IO=$(awk '/^some/{sub("avg10=","",$2); print $2}' /proc/pressure/io 2>/dev/null);   PSI_IO=${PSI_IO:-?}
 PSI_CPU=$(awk '/^some/{sub("avg10=","",$2); print $2}' /proc/pressure/cpu 2>/dev/null); PSI_CPU=${PSI_CPU:-?}
+PSI_MEM=$(awk '/^some/{sub("avg10=","",$2); print $2}' /proc/pressure/memory 2>/dev/null); PSI_MEM=${PSI_MEM:-?}
 DST=$(ps -eo stat=,comm= 2>/dev/null | awk '$1 ~ /^D/ {print $2}' | sort | uniq -c | sort -rn | head -3 \
       | awk '{printf "%s%s*%s", s, $2, $1; s=","}')
 DST=${DST:-none}
@@ -175,7 +176,7 @@ if [ -f "$LOG" ] && [ "$(stat -c %s "$LOG" 2>/dev/null || echo 0)" -gt 5242880 ]
   gzip -c "$LOG" > "$LOG.$(date +%Y%m%d-%H%M).gz" && : > "$LOG"
 fi
 
-echo "$TS AC=${AC} BAT=${BAT}% TEMP=${TEMP}C PKG=${PKG}C CORE=${C0}/${C1}C FAN=${FAN}RPM LOAD=${LOAD} TOP=${TOP} RUN/BLK=${RUNBLK} PSIio=${PSI_IO} PSIcpu=${PSI_CPU} D=${DST} VBAT=${VBAT}mV IBAT=${IBAT}mA DNS=${DNSF} CTL=${CTLF} TS=${TSF} GW=${GWF} HDD=${HDD}% HOST=${HOST}" >> "$LOG"
+echo "$TS AC=${AC} BAT=${BAT}% TEMP=${TEMP}C PKG=${PKG}C CORE=${C0}/${C1}C FAN=${FAN}RPM LOAD=${LOAD} TOP=${TOP} RUN/BLK=${RUNBLK} PSIio=${PSI_IO} PSIcpu=${PSI_CPU} PSImem=${PSI_MEM} D=${DST} VBAT=${VBAT}mV IBAT=${IBAT}mA DNS=${DNSF} CTL=${CTLF} TS=${TSF} GW=${GWF} HDD=${HDD}% HOST=${HOST}" >> "$LOG"
 
 # --- Fuellstand-Alarm fuer / per ntfy (HB_DISK=1; Stand 23.11.2026, Anlass: x220 bei 99 %) ---
 # Stufe 1 >= DISK_WARN1 (80 %, high), Stufe 2 >= DISK_WARN2 (90 %, urgent); je Stufe genau einmal.
