@@ -4,6 +4,8 @@ machines:
       top: true
       alarm: true
       hibernate: true
+      dns: true # DNS-Sensor (Feld DNS=), am x220 seit 27.11.2026 an
+      net: true # Netz-Proben CTL=/TS=/GW= (27.11.2026, Anlass: Tailnet-Vorfall), Auswertung: homelab-topologie/INCIDENT_tailnet-auswertung.md
       disk: true # ntfy-Fuellstand-Alarm fuer / (23.11.2026, nach 99 %-Vorfall)
       disk_warn1: 80
       disk_warn2: 90

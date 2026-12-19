@@ -14,6 +14,9 @@
 #   HB_TOP=1       TOP per `top -b -n2` (1 s Wartezeit, ~63 ms CPU); 0 = Leicht-Modus (TOP=off)
 #   HB_ALARM=0     ntfy-Akku-/Netzteil-Alarm (nur x220; Meldungen tragen $HOST im Titel)
 #   HB_DNS=0       DNS-Sensor: Feld DNS=ok:<ms>|fail (Namensaufloesung ueber den System-Resolver, 2-s-Deckel)
+#   HB_NET=0       Netz-Proben (27.11.2026): Felder CTL= (HTTPS-Health-Endpunkt), TS= (Ping Tailnet-Adresse), GW= (Ping Gateway).
+#                  HB_NET_URL und HB_NET_TS sind PFLICHT (keine Vorgaben im Repo, oeffentlicher Mirror!); sie kommen aus
+#                  ~/.config/chezmoi/chezmoi.toml [data] net_url / net_ts. Fehlt einer, steht im Feld "none".
 #   HB_HIBERNATE=0 Hibernate bei leerem Akku (braucht sudoers-Regel + Resume, nur x220)
 #   HB_DISK=0      ntfy-Fuellstand-Alarm fuer / (DISK_WARN1=80 high, DISK_WARN2=90 urgent, Entwarnung
 #                  2 Punkte unter Stufe 1); unabhaengig von HB_ALARM. Feld HDD=<Prozent> steht immer im Log.
@@ -142,12 +145,37 @@ else
   DNSF=off
 fi
 
+# Netz-Proben (Stand 27.11.2026, HB_NET=1): drei kleine Proben, parallel, je mit hartem Deckel (3 s), damit der
+# Minutentakt nicht haengt. Felder CTL= / TS= / GW= = ok:<ms>ms | fail | off | none. Anlass: Vorfall 27.11.2026
+# (Tailnet nicht erreichbar, Ursache offen); die x220-Sicht (Homelab) trennt "Weg zu Oracle" von "Eigene Seite".
+#   CTL: HTTPS auf $HB_NET_URL (Pflicht, Health-Endpunkt des Headscale) = DNS+Internet+Oracle+Caddy+Headscale, ohne Tailnet.
+#        Bewusst KEIN Ping auf den Host: die Security List der VM laesst eingehend nur ICMP 3/4 zu.
+#   TS : Ping auf $HB_NET_TS (Pflicht, Tailnet-IP der VM) = der Tunnel selbst.
+#   GW : Ping auf das Standard-Gateway (ip route) = Heim-LAN/WLAN des Hosts.
+# Auswertung: homelab-topologie/INCIDENT_tailnet-auswertung.md (Vault).
+if [ "${HB_NET:-0}" = 1 ]; then
+  _ND=$(mktemp -d 2>/dev/null || echo "/tmp/hbnet.$$"); mkdir -p "$_ND"
+  _probe() { # $1 = Ergebnisdatei, Rest = Befehl
+    local f=$1 t0; shift; t0=$(date +%s%N)
+    if timeout 3 "$@" >/dev/null 2>&1; then echo "ok:$(( ($(date +%s%N) - t0) / 1000000 ))ms" > "$f"; else echo fail > "$f"; fi
+  }
+  _GWIP=$(ip route show default 2>/dev/null | awk 'NR==1{print $3}')
+  if [ -n "${HB_NET_URL:-}" ]; then _probe "$_ND/ctl" curl -fsS -m 2 --connect-timeout 2 -o /dev/null "$HB_NET_URL" & else echo none > "$_ND/ctl"; fi
+  if [ -n "${HB_NET_TS:-}" ]; then _probe "$_ND/ts" ping -c1 -W2 "$HB_NET_TS" & else echo none > "$_ND/ts"; fi
+  if [ -n "$_GWIP" ]; then _probe "$_ND/gw" ping -c1 -W2 "$_GWIP" & else echo none > "$_ND/gw"; fi
+  wait
+  CTLF=$(cat "$_ND/ctl" 2>/dev/null || echo fail); TSF=$(cat "$_ND/ts" 2>/dev/null || echo fail); GWF=$(cat "$_ND/gw" 2>/dev/null || echo fail)
+  rm -rf "$_ND"
+else
+  CTLF=off; TSF=off; GWF=off
+fi
+
 # Rotation: ueber 5 MB -> komprimiert wegsichern, Log leeren (Forensik-Historie bleibt als .gz).
 if [ -f "$LOG" ] && [ "$(stat -c %s "$LOG" 2>/dev/null || echo 0)" -gt 5242880 ]; then
   gzip -c "$LOG" > "$LOG.$(date +%Y%m%d-%H%M).gz" && : > "$LOG"
 fi
 
-echo "$TS AC=${AC} BAT=${BAT}% TEMP=${TEMP}C PKG=${PKG}C CORE=${C0}/${C1}C FAN=${FAN}RPM LOAD=${LOAD} TOP=${TOP} RUN/BLK=${RUNBLK} PSIio=${PSI_IO} PSIcpu=${PSI_CPU} D=${DST} VBAT=${VBAT}mV IBAT=${IBAT}mA DNS=${DNSF} HDD=${HDD}% HOST=${HOST}" >> "$LOG"
+echo "$TS AC=${AC} BAT=${BAT}% TEMP=${TEMP}C PKG=${PKG}C CORE=${C0}/${C1}C FAN=${FAN}RPM LOAD=${LOAD} TOP=${TOP} RUN/BLK=${RUNBLK} PSIio=${PSI_IO} PSIcpu=${PSI_CPU} D=${DST} VBAT=${VBAT}mV IBAT=${IBAT}mA DNS=${DNSF} CTL=${CTLF} TS=${TSF} GW=${GWF} HDD=${HDD}% HOST=${HOST}" >> "$LOG"
 
 # --- Fuellstand-Alarm fuer / per ntfy (HB_DISK=1; Stand 23.11.2026, Anlass: x220 bei 99 %) ---
 # Stufe 1 >= DISK_WARN1 (80 %, high), Stufe 2 >= DISK_WARN2 (90 %, urgent); je Stufe genau einmal.
