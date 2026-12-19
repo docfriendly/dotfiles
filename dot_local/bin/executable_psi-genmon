@@ -1,0 +1,134 @@
+#!/bin/bash
+# ════════════════════════════════════════════════════════════════════════
+# psi-genmon: Druck-Verlauf (PSI) fuer das xfce4-genmon-plugin
+# ════════════════════════════════════════════════════════════════════════
+# Zeigt cpu / io / memory als Mini-Verlauf aus Blockzeichen (▁▂▃▄▅▆▇█), je Zeichen
+# eingefaerbt (gruen / gelb / rot). Quelle: /proc/pressure/{cpu,io,memory},
+# "some avg10" = Anteil Zeit in %, in der mindestens ein Task warten musste.
+# Roter, fetter Buchstabe = "full" >= 1 % (alle Tasks standen); ohne Label ein roter Punkt.
+#
+# Einrichtung (Panel -> Hinzufuegen -> Generic Monitor), Befehl mit absolutem Pfad
+# (das Panel hat ~/.local/bin nicht im PATH):
+#   waagerechte Leiste:  /home/harry/.local/bin/psi-genmon
+#   senkrechte Leiste (x230, 24 px breit, Rand rechts):
+#       env PSI_LAYOUT=v /home/harry/.local/bin/psi-genmon
+#   Titel aus, Periode 5 s, Schrift mit Blockzeichen (DejaVu Sans Mono) und klein
+#   (z. B. 5,5 pt wie beim vorhandenen Mikro-Plugin), sonst wird es breiter als die Leiste.
+#
+# Einstellungen (Umgebungsvariablen, per "env ..." vor den Befehl):
+#   PSI_LAYOUT  h = eine Zeile (Vorgabe) | v = drei Zeilen untereinander (schmale Leiste)
+#   PSI_N       Zeichen je Ressource (Vorgabe h: 15, v: 5)
+#   PSI_STEP    Sekunden zwischen zwei Verlaufspunkten (Vorgabe: v 10, h 0 = jeder Aufruf)
+#               bei v: 5 Zeichen x 10 s = 50 s Verlauf, auch wenn genmon alle 5 s ruft
+#   PSI_LABEL   1 = Buchstabe C/I/M vor dem Verlauf (Vorgabe), 0 = ohne (spart Breite)
+#
+# Verlauf: Datei im RAM ($XDG_RUNTIME_DIR). Kein Hintergrunddienst: jeder genmon-Aufruf
+# haengt hoechstens eine Zeile an. Reines Bash, keine Unterprozesse im Normalfall.
+# Stufen (Prozent): <0,5 <2 <5 <10 <20 <40 <70 darueber.
+# ════════════════════════════════════════════════════════════════════════
+set -u
+LAYOUT=${PSI_LAYOUT:-h}
+if [ "$LAYOUT" = v ]; then N=${PSI_N:-5}; STEP=${PSI_STEP:-10}; else N=${PSI_N:-15}; STEP=${PSI_STEP:-0}; fi
+LABEL=${PSI_LABEL:-1}
+H="${XDG_RUNTIME_DIR:-/tmp}/psi-genmon.${UID}.hist"
+PROC=${PSI_PROC:-/proc/pressure}   # nur fuer Tests mit Fake-Werten ueberschreiben
+
+LV=(▁ ▂ ▃ ▄ ▅ ▆ ▇ █)
+COL=("#4caf50" "#4caf50" "#4caf50" "#e6b800" "#e6b800" "#e53935" "#e53935" "#e53935")
+RES=(cpu io memory)
+LAB=(C I M)
+
+# Zeile "kind avg10=12.34 ..." -> Hundertstel-Prozent (1234), ohne Fliesskomma.
+# Setzt S (some) und F (full) fuer die Ressource $1; S=-1 wenn nicht lesbar.
+rd() {
+  local r=$1 kind a v
+  S=0; F=0
+  [ -r "$PROC/$r" ] || { S=-1; return; }
+  while read -r kind a _; do
+    v=${a#avg10=}; v=${v/./}; v=$((10#${v:-0}))
+    case $kind in some) S=$v ;; full) F=$v ;; esac
+  done < "$PROC/$r"
+}
+
+# Hundertstel -> Stufe 0..7 in L
+lvl() {
+  local v=$1
+  if   ((v < 50));   then L=0
+  elif ((v < 200));  then L=1
+  elif ((v < 500));  then L=2
+  elif ((v < 1000)); then L=3
+  elif ((v < 2000)); then L=4
+  elif ((v < 4000)); then L=5
+  elif ((v < 7000)); then L=6
+  else L=7; fi
+}
+
+# Hundertstel -> "12.34" in P
+pct() { printf -v P '%d.%02d' $(($1 / 100)) $(($1 % 100)); }
+
+vals=()
+for r in 0 1 2; do
+  rd "${RES[$r]}"
+  if ((S < 0)); then
+    echo "<txt>PSI?</txt>"
+    echo "<tool>/proc/pressure nicht lesbar (Kernel ohne PSI oder psi=0)</tool>"
+    exit 0
+  fi
+  vals+=("$S" "$F")
+done
+
+# Verlauf fortschreiben (Zeile: 6 Werte + Zeitstempel), auf die letzten N Zeilen kuerzen.
+# Bei PSI_STEP > 0 nur anhaengen, wenn der letzte Punkt mindestens STEP Sekunden alt ist.
+now=${EPOCHSECONDS:-0}
+HL=()
+[ -r "$H" ] && mapfile -t HL < "$H"
+add=1
+if ((STEP > 0 && now > 0 && ${#HL[@]} > 0)); then
+  read -r -a LAST <<< "${HL[${#HL[@]} - 1]}"
+  ((${#LAST[@]} == 7 && now - LAST[6] < STEP)) && add=0
+fi
+if ((add)); then
+  HL+=("${vals[*]} $now")
+  ((${#HL[@]} > N)) && HL=("${HL[@]: -N}")
+  { printf '%s\n' "${HL[@]}" > "$H"; } 2>/dev/null
+elif ((${#HL[@]} > N)); then
+  HL=("${HL[@]: -N}")                       # N wurde verkleinert
+fi
+
+SP=("" "" "")
+for line in "${HL[@]}"; do
+  read -r -a V <<< "$line"
+  [ "${#V[@]}" -eq 7 ] || continue          # kaputte/alte Zeile ueberspringen
+  for r in 0 1 2; do
+    lvl "${V[$((r * 2))]}"
+    SP[$r]+="<span foreground=\"${COL[$L]}\">${LV[$L]}</span>"
+  done
+done
+
+rows=()
+for r in 0 1 2; do
+  # full >= 1 %: Buchstabe wird rot und fett (kostet keine Breite); ohne Label ein roter Punkt
+  full=0; ((vals[r * 2 + 1] >= 100)) && full=1
+  if [ "$LABEL" = 1 ]; then
+    if ((full)); then lab="<span foreground=\"#e53935\" weight=\"bold\">${LAB[$r]}</span>"; else lab="${LAB[$r]}"; fi
+  else
+    if ((full)); then lab='<span foreground="#e53935">●</span>'; else lab=""; fi
+  fi
+  rows+=("${lab}${SP[$r]}")
+done
+
+if [ "$LAYOUT" = v ]; then
+  out="${rows[0]}"$'\n'"${rows[1]}"$'\n'"${rows[2]}"
+else
+  out="${rows[0]}  ${rows[1]}  ${rows[2]}"
+fi
+
+tip=""
+for r in 0 1 2; do
+  pct "${vals[$((r * 2))]}"; s=$P
+  pct "${vals[$((r * 2 + 1))]}"; f=$P
+  tip+="${LAB[$r]} ${RES[$r]}: some ${s} %  full ${f} %"$'\n'
+done
+
+echo "<txt>${out}</txt>"
+echo "<tool>${tip}(avg10, live; Stufen <0,5 <2 <5 <10 <20 <40 <70 %)</tool>"
